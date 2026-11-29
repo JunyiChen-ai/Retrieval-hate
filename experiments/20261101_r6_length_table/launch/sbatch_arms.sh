@@ -35,6 +35,8 @@ declare -A ARM=(
   [noback]='{"backbone": "const", "lamda_cma": 0, "node_prior": false}'
   [hard2]='{"soft_levels": 2, "soft_fixed_edges": [0.5]}'
   [hard2q]='{"soft_levels": 2}'
+  [no_g]='{"g_head": false}'
+  [no_s]='{"s_head": false}'
 )
 # hard2 / hard2q (review control E2, experiments/20261108_astra_review/README.md): the same soft_both answers cut into
 # 2 levels, at p_yes = .5 (the hard yes / no answer) or at the training median; not in the default ORDER.

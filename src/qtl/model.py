@@ -80,6 +80,9 @@ class PriorNet(nn.Module):
         # logits can separate positive from negative videos
         self.g_head = bool(cfg.get("g_head", True))
         self.g0 = nn.Parameter(torch.zeros(()))
+        # s_head false (ablation w/o Frame Prior s_t): zero out per-second prior logits while keeping interval
+        # potentials phi_n and video prior g; inside-outside still differentiates w.r.t. s_t.
+        self.s_head = bool(cfg.get("s_head", True))
         self.node_prior = bool(cfg.get("node_prior", False))
         if self.node_prior:
             self.node = nn.Linear(hid, 1)
@@ -92,7 +95,7 @@ class PriorNet(nn.Module):
         v_out, a_out = self.cma(self.fc_v(f_v), self.fc_a(f_a), mask)
         a_log = self.fc(a_out).squeeze(-1)
         v_log = self.fc(v_out).squeeze(-1)
-        s = a_log + v_log
+        s = (a_log + v_log) if self.s_head else torch.zeros_like(a_log)
         h = a_out + v_out
         w = self.att(h).squeeze(-1).masked_fill(~mask, -1e9)
         pooled = torch.einsum("bt,bth->bh", torch.softmax(w, dim=1), h)
