@@ -69,6 +69,7 @@ from . import cpolicy                                  # noqa: E402
 from . import answer_offset                            # noqa: E402
 from . import opolicy                                  # noqa: E402
 from . import prior_weight as pweight                  # noqa: E402
+from . import vpolicy                                  # noqa: E402
 from .answer_calib import fit_validation_answer_model  # noqa: E402
 from .model import PriorNet, ConstPrior         # noqa: E402
 
@@ -93,7 +94,9 @@ DEFAULTS = {
 # per trained model after training on the validation videos: at every reported budget B the d in 0..floor(log2 B)
 # with the largest validation (AP + ROC) / 2 at B calls (ties: the smaller d). Training and the checkpoint choice are
 # unchanged (greedy policy); the per-second validation labels enter this choice only (no gradient). first_level 0 =
-# the greedy policy alone.
+# the greedy policy alone. first_level "per_video" (experiments/20261130_per_video_depth/README.md section 4,
+# vpolicy.py): no validation choice; at every reported budget each video takes first level 0 or floor(log2 B) from
+# its own greedy first question (vpolicy.first_level), without labels.
 # Revision 7 (experiments/20261110_prior_weight/README.md): prior_weight "loc" / "joint" / "root_all" = label-free
 # weights of the prior estimated after every epoch on the validation videos' cached answers (prior_weight.py) and
 # used at validation and test (posterior, question choice); plan "disjoint" = budget-aware question plan
@@ -301,8 +304,8 @@ def train(corpus, seed, out_dir, cfg, device, num_workers, model_factory=None):
                                 offset_info["n_negative_answers"], offset_info["n_roots"]))
     qam = oam if oam is not None else am             # the answer model the policy uses
     assert cfg["prior_weight"] in (None, "loc", "joint", "root_all") and cfg["plan"] in (None, "disjoint")
-    assert cfg["eval_table"] in (None, "val3") and cfg["first_level"] in (0, "validated")
-    if cfg["first_level"] == "validated":
+    assert cfg["eval_table"] in (None, "val3") and cfg["first_level"] in (0, "validated", "per_video")
+    if cfg["first_level"] in ("validated", "per_video"):
         assert cfg["plan"] is None and cfg["order"] == "eig" and cfg["fusion"] == "tree", \
             "the first level is chosen for the greedy EIG policy on the tree posterior"
         assert int(cfg["val_budget"]) == int(cfg["primary_budget"]) >= 2
@@ -501,6 +504,10 @@ def train(corpus, seed, out_dir, cfg, device, num_workers, model_factory=None):
     if cfg["first_level"] == "validated":
         summary["first_level"] = {B: r["first_level"] for B, r in summary["fixed"].items()}
         say("first level chosen on validation, per budget: %s" % json.dumps(summary["first_level"]))
+    if cfg["first_level"] == "per_video":
+        summary["tree_mode_share"] = {B: r["tree_mode_share"] for B, r in summary["fixed"].items()}
+        say("per-video first level, share of test videos in tree mode per budget: %s"
+            % json.dumps(summary["tree_mode_share"]))
     if offset_info is not None:
         summary["answer_offset_fit"] = offset_info
     summary.update({"corpus": corpus, "seed": seed, "cfg": cfg, "best_epoch": best["epoch"],
@@ -563,9 +570,10 @@ def evaluate(corpus, out_dir, cfg, model, am, ev, ids, gt, labels, say, chain=No
     # revision 7, first level: one trajectory per depth d (the nodes of depth d first, then greedy); d = 0 is the
     # greedy trajectory above. At a budget B the candidates are the depths whose level fits, d <= floor(log2 B).
     validated = cfg.get("first_level", 0) == "validated"
-    assert not (validated and planned)
+    per_video = cfg.get("first_level", 0) == "per_video"      # vpolicy.py: first level 0 or floor(log2 B) per video
+    assert not ((validated or per_video) and planned)
     traj = {0: (val_runs, test_runs)}
-    if validated:
+    if validated or per_video:
         for d in range(1, int(np.floor(np.log2(max(max_calls, 1)))) + 1):
             traj[d] = tuple(ev.run(model, am, ids[sp], max_calls, chain=chain, prior_weight=prior_weight,
                                    first_depth=d) for sp in ("val", "test"))
@@ -588,12 +596,29 @@ def evaluate(corpus, out_dir, cfg, model, am, ev, ids, gt, labels, say, chain=No
         cand = [d for d in sorted(traj) if d == 0 or 2 ** d <= B]
         vals = {d: hc.frame_metrics(at_budget(traj[d][0], B), gt["val"], hate_val) for d in cand}
         dB = max(cand, key=lambda d: vals[d]["pooled_ap"] + vals[d]["pooled_roc"])     # ties: the smaller depth
-        rt = traj[dB][1]
+        rt, val_dB = traj[dB][1], vals[dB]
+        if per_video:                            # no validation choice: every video takes the trajectory of its own
+            dB = None                            # first level, decided from its greedy first question (no labels)
+            mixed, level = [], {}
+            for si in (0, 1):
+                r0 = traj[0][si]
+                level.update({v: vpolicy.first_level(ev.store.T[v], r["asked"][0] if r["asked"] else None, B)
+                              for v, r in r0.items()})
+                mixed.append({v: traj[level[v]][si][v] for v in r0})
+            rt, val_dB = mixed[1], hc.frame_metrics(at_budget(mixed[0], B), gt["val"], hate_val)
         if B == pb:
             primary_runs = rt
         res["fixed"][str(B)] = {
-            "val": vals[dB], "test": test_eval("fixed%d" % B, at_budget(rt, B)),
+            "val": val_dB, "test": test_eval("fixed%d" % B, at_budget(rt, B)),
             "test_mean_calls": float(np.mean([min(B, len(r["eig"])) for r in rt.values()]))}
+        if per_video:                            # every fixed depth at this budget, for the ablation of the rule
+            depths = {str(d): {
+                "val": vals[d], "test": test_eval("fixed%d_depth%d" % (B, d), at_budget(traj[d][1], B)),
+                "test_mean_calls": float(np.mean([min(B, len(r["eig"])) for r in traj[d][1].values()]))}
+                for d in cand}
+            res["fixed"][str(B)].update(
+                first_level="per_video", depths=depths,
+                tree_mode_share=float(np.mean([level[v] == 0 for v in traj[0][1]])))
         if validated:                            # every candidate depth at this budget, for the ablation of the choice
             depths = {str(dB): dict(res["fixed"][str(B)])}
             for d in cand:
@@ -604,12 +629,13 @@ def evaluate(corpus, out_dir, cfg, model, am, ev, ids, gt, labels, say, chain=No
             res["fixed"][str(B)].update(first_level=dB, depths=depths)
         say("fixed %2d calls | test AP %.4f ROC %.4f within %.4f%s" % (
             B, *[res["fixed"][str(B)]["test"][k] for k in ("pooled_ap", "pooled_roc", "within_roc")],
-            "" if not validated else " | first level %d" % dB))
+            " | first level %d" % dB if validated else
+            " | tree mode %.2f" % res["fixed"][str(B)]["tree_mode_share"] if per_video else ""))
     rules = [("adaptive", "eig")] + ([("adaptive_voi", "voi")] if chain is not None and
                                      not isinstance(am, answer_offset.OffsetAnswerModel) else [])
     if planned:                                  # the threshold rules read one trajectory; not defined for the plan
         rules = []
-    if validated:                                # the threshold rules below read the greedy trajectory (d = 0)
+    if validated or per_video:                   # the threshold rules below read the greedy trajectory (d = 0)
         res["adaptive_first_level"] = 0
     for (key, rule), B in [(kr, B) for kr in rules for B in cfg["mean_budgets"]]:
         c, val_mean = policy.calibrate([r[rule] for r in val_runs.values()], float(B))
