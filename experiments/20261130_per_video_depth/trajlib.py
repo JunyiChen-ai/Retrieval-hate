@@ -111,10 +111,43 @@ def readings(trials, value, ref_obj=None):
     seeds = sorted({k[0] for k in keys})
     own = [max((k for k in keys if k[0] == s), key=lambda k: value[k][0] + value[k][1]) for s in seeds]
     out = {"O": np.mean([value[k] for k in own], 0), "A": np.mean([value[k] for k in keys], 0),
-           "O_trials": [k[1] for k in own], "O_std": np.std([value[k] for k in own], 0)}
+           "O_trials": [k[1] for k in own], "O_std": np.std([value[k] for k in own], 0), "seeds": seeds}
     if ref_obj is not None:
         sel = [max((k for k in keys if k[0] == s), key=lambda k: ref_obj[k]) for s in seeds]
         out["S"] = np.mean([value[k] for k in sel], 0)
         out["S_std"] = np.std([value[k] for k in sel], 0)
         out["S_trials"] = [k[1] for k in sel]
     return out
+
+
+def rule_levels(trial, sp, B):
+    """First level per video under the rule of README section 4 (qtl.vpolicy.first_level), from the first asked node
+    of the stored greedy trajectory (first level 0)."""
+    from qtl import qtree, vpolicy
+    S = trial.split(sp)
+    a0 = trial.arr(sp, 0, "asked")[:, 0]
+    out = np.zeros(len(S["vids"]), dtype=np.int64)
+    for i, T in enumerate(S["T"]):
+        node = None if a0[i, 0] < 0 else qtree.tree(int(T))["index"][(int(a0[i, 0]), int(a0[i, 1]))]
+        out[i] = vpolicy.first_level(int(T), node, B)
+    return out
+
+
+def first_question(trial, sp):
+    """Length (seconds) and tree depth of each video's greedy first question (-1 when the video has none)."""
+    from qtl import qtree
+    S = trial.split(sp)
+    a0 = trial.arr(sp, 0, "asked")[:, 0]
+    L = np.where(a0[:, 0] >= 0, a0[:, 1] - a0[:, 0], -1).astype(np.int64)
+    dep = np.array([int(qtree.tree(int(T))["depth"][qtree.tree(int(T))["index"][(int(a), int(b))]]) if a >= 0 else -1
+                    for T, (a, b) in zip(S["T"], a0)], dtype=np.int64)
+    return L, dep
+
+
+def sweep_cap(T, B, lmin):
+    """Deepest level d <= floor(log2 B) whose windows are all at least lmin seconds long (0 when none)."""
+    D = int(np.floor(np.log2(B))) if B >= 1 else 0
+    d = np.zeros(len(T), dtype=np.int64)
+    for k in range(1, D + 1):
+        d = np.where(np.floor(np.asarray(T) / 2.0 ** k) >= lmin, k, d)
+    return d
