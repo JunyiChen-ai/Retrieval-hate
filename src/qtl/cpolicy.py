@@ -104,6 +104,52 @@ def _expected_error_reduction(asker, cand, nodes, vt, p, pG, mm, copy_pi, asked_
     return (1.0 - pG) ** 2 * R_out * out_term + pG ** 2 * R_in * in_term
 
 
+def _bin_entropy(p):
+    p = np.clip(p, 1e-12, 1.0 - 1e-12)
+    return -(p * np.log(p) + (1.0 - p) * np.log1p(-p))
+
+
+def _chain_switch_rate(chain):
+    """Expected per-second state-switch probability of the learned 2-state Markov chain (zero hyperparameters)."""
+    with torch.no_grad():
+        A = torch.exp(chain.logA()).cpu().numpy()
+    p01, p10 = float(A[0, 1]), float(A[1, 0])
+    return (2.0 * p01 * p10) / max(p01 + p10, 1e-12)
+
+
+def _frame_eig_chain(po, tr, nodes, p, pG, mm, switch_rate):
+    """Chain-calibrated Frame-Level EIG (experiments/20261130_dynamic_query): expected per-second binary-entropy
+    reduction weighted by the Markov chain's effective number of independent segments N_eff(L) = 1 + (L - 1) r_switch,
+    summed over the inside region I_n (exact Bayes update) and outside region [0, T) \\ I_n (global video-state
+    update). Zero hyperparameters; seamlessly adapts depth per video and per step."""
+    p = np.asarray(p, dtype=np.float64)
+    T = len(p)
+    h0 = _bin_entropy(p)
+    h0_tot = float(h0.sum())
+    P1 = (1.0 - mm)[:, None] * po[:, 1] + mm[:, None] * po[:, 2]
+    Po = (1.0 - pG) * po[:, 0] + pG * P1
+    Poc = np.clip(Po, 1e-300, None)
+    alpha_in = po[:, 2] / Poc
+    alpha_out = P1 / Poc
+    a, b_ = tr["a"][nodes], tr["b"][nodes]
+    out = np.zeros(len(nodes), dtype=np.float64)
+    for i in range(len(nodes)):
+        ai, bi = int(a[i]), int(b_[i])
+        Li = max(bi - ai, 1)
+        p_post_in = np.clip(alpha_in[i, :, None] * p[ai:bi][None, :], 0.0, 1.0)
+        dh_in = float(h0[ai:bi].sum() - (Po[i, :, None] * _bin_entropy(p_post_in)).sum())
+        val = (dh_in / Li) * (1.0 + (Li - 1.0) * switch_rate)
+        if not (ai == 0 and bi == T):
+            pout = np.concatenate([p[:ai], p[bi:]]) if ai > 0 and bi < T else (p[bi:] if ai == 0 else p[:ai])
+            h0_out = h0_tot - float(h0[ai:bi].sum())
+            p_post_out = np.clip(alpha_out[i, :, None] * pout[None, :], 0.0, 1.0)
+            dh_out = float(h0_out - (Po[i, :, None] * _bin_entropy(p_post_out)).sum())
+            L_out = max(T - Li, 1)
+            val += (dh_out / L_out) * (1.0 + (L_out - 1.0) * switch_rate)
+        out[i] = val
+    return out
+
+
 def _abs_sum(sorted_ref, prefix, x):
     """sum_u |x_i - ref_u| for every x_i, given ref sorted ascending and its prefix sums (prefix[0] = 0)."""
     k = np.searchsorted(sorted_ref, x)
@@ -269,7 +315,8 @@ def run_batch(model, store, vids, am, chain, answers, cats, max_calls, device, o
     before any other node (in the order's objective among them); once they are all asked, the policy continues
     over all remaining nodes. With the nodes of one tree depth this is the breadth-first start."""
     assert copy_mode in ("both", "eig", "lik")
-    assert plan in (None, "disjoint") and (plan is None or order in ("eig", "eer", "spread", "eig_loc"))
+    assert plan in (None, "disjoint", "wave") and (plan is None or order in ("eig", "eer", "spread", "eig_loc", "frame_eig_chain"))
+    switch_rate = _chain_switch_rate(chain) if order == "frame_eig_chain" else 0.0
     copy_eig = copy_pi is not None and copy_mode in ("both", "eig")
     copy_lik = copy_pi is not None and copy_mode in ("both", "lik")
     Ts = [store.T[v] for v in vids]
@@ -387,6 +434,11 @@ def run_batch(model, store, vids, am, chain, answers, cats, max_calls, device, o
                 cand = cand[first_mask[b][cand]]
             if plan == "disjoint" and not nest[b][cand].all():
                 cand, planned = cand[~nest[b][cand]], True
+            elif plan == "wave":
+                if nest[b][cand].all():
+                    nest[b][:] = False
+                if not nest[b][cand].all():
+                    cand = cand[~nest[b][cand]]
             if cov[b] is not None and cover == "root" and not asked_o[b] and asker.q[0] == 0 and rem[b][0]:
                 cand = cand[asker.q[cand] == 0]
             elif cov[b] is not None and cov[b][2] > 0:
@@ -429,6 +481,9 @@ def run_batch(model, store, vids, am, chain, answers, cats, max_calls, device, o
             elif order == "eig_loc":             # diagnostic (experiments/20261109_tree_within): I(o_n; y | G = 1)
                 e = asker.eig(cand, np.stack([np.zeros(len(cand)), 1.0 - mm, mm], axis=1))
                 j = int(np.argmax(e))
+            elif order == "frame_eig_chain":     # per-video dynamic querying (experiments/20261130_dynamic_query)
+                e = _frame_eig_chain(asker.po_s[cand], vts[b].tr, nodes, pq[b, :Ts[b]], pGq[b], mm, switch_rate)
+                j = int(np.argmax(e))
             else:
                 e = asker.eig(cand[:1], w[:1])
                 j = 0
@@ -470,7 +525,7 @@ def run_batch(model, store, vids, am, chain, answers, cats, max_calls, device, o
         for b, pos, node, w, e in chosen:
             rem[b][pos] = False
             tr = vts[b].tr
-            if no_nested or plan == "disjoint":
+            if no_nested or plan in ("disjoint", "wave"):
                 qa, qb = tr["a"][askers[b].q], tr["b"][askers[b].q]
                 a_, b_ = tr["a"][node], tr["b"][node]
                 nested = ((a_ <= qa) & (qb <= b_)) | ((qa <= a_) & (b_ <= qb))
