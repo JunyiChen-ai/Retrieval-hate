@@ -124,30 +124,40 @@ def _frame_eig_chain(po, tr, nodes, p, pG, mm, switch_rate):
     update). Zero hyperparameters; seamlessly adapts depth per video and per step."""
     p = np.asarray(p, dtype=np.float64)
     T = len(p)
+    N = len(nodes)
     h0 = _bin_entropy(p)
-    h0_tot = float(h0.sum())
     P1 = (1.0 - mm)[:, None] * po[:, 1] + mm[:, None] * po[:, 2]
     Po = (1.0 - pG) * po[:, 0] + pG * P1
     Poc = np.clip(Po, 1e-300, None)
-    alpha_in = po[:, 2] / Poc
-    alpha_out = P1 / Poc
-    a, b_ = tr["a"][nodes], tr["b"][nodes]
-    out = np.zeros(len(nodes), dtype=np.float64)
-    for i in range(len(nodes)):
-        ai, bi = int(a[i]), int(b_[i])
-        Li = max(bi - ai, 1)
-        p_post_in = np.clip(alpha_in[i, :, None] * p[ai:bi][None, :], 0.0, 1.0)
-        dh_in = float(h0[ai:bi].sum() - (Po[i, :, None] * _bin_entropy(p_post_in)).sum())
-        val = (dh_in / Li) * (1.0 + (Li - 1.0) * switch_rate)
-        if not (ai == 0 and bi == T):
-            pout = np.concatenate([p[:ai], p[bi:]]) if ai > 0 and bi < T else (p[bi:] if ai == 0 else p[:ai])
-            h0_out = h0_tot - float(h0[ai:bi].sum())
-            p_post_out = np.clip(alpha_out[i, :, None] * pout[None, :], 0.0, 1.0)
-            dh_out = float(h0_out - (Po[i, :, None] * _bin_entropy(p_post_out)).sum())
-            L_out = max(T - Li, 1)
-            val += (dh_out / L_out) * (1.0 + (L_out - 1.0) * switch_rate)
-        out[i] = val
-    return out
+    alpha_in = po[:, 2] / Poc                                         # (N, O)
+    alpha_out = P1 / Poc                                              # (N, O)
+    a, b_ = tr["a"][nodes].astype(np.int64), tr["b"][nodes].astype(np.int64)
+    L = np.maximum(b_ - a, 1).astype(np.float64)
+    L_out = np.maximum(T - (b_ - a), 1).astype(np.float64)
+
+    # Vectorized over (N, O, T) in chunks of 64 nodes to keep memory small
+    dh_in = np.empty(N, dtype=np.float64)
+    dh_out = np.empty(N, dtype=np.float64)
+    h0_row = h0[None, :]                                              # (1, T)
+    p_row = p[None, None, :]                                          # (1, 1, T)
+    for st in range(0, N, 64):
+        ed = min(st + 64, N)
+        m_n = ed - st
+        rows = np.arange(m_n)
+        ai, bi = a[st:ed], b_[st:ed]
+        po_c = Po[st:ed, :, None]                                     # (m, O, 1)
+        hin_mat = h0_row - (po_c * _bin_entropy(np.clip(alpha_in[st:ed, :, None] * p_row, 0.0, 1.0))).sum(axis=1)
+        cin = np.concatenate([np.zeros((m_n, 1), dtype=np.float64), np.cumsum(hin_mat, axis=1)], axis=1)
+        dh_in[st:ed] = cin[rows, bi] - cin[rows, ai]
+
+        hout_mat = h0_row - (po_c * _bin_entropy(np.clip(alpha_out[st:ed, :, None] * p_row, 0.0, 1.0))).sum(axis=1)
+        cout = np.concatenate([np.zeros((m_n, 1), dtype=np.float64), np.cumsum(hout_mat, axis=1)], axis=1)
+        dh_out[st:ed] = cout[:, -1] - (cout[rows, bi] - cout[rows, ai])
+
+    val = (dh_in / L) * (1.0 + (L - 1.0) * switch_rate)
+    not_root = ~((a == 0) & (b_ == T))
+    val = val + np.where(not_root, (dh_out / L_out) * (1.0 + (L_out - 1.0) * switch_rate), 0.0)
+    return val
 
 
 def _abs_sum(sorted_ref, prefix, x):
