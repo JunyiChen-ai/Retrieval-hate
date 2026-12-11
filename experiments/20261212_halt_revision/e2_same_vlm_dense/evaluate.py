@@ -8,12 +8,19 @@ write_scores, scripts/reproduction_baselines/eval_baseline_scores.py --require-f
 path, not copied, so conversion and evaluator call cannot differ from the rows of tab:vlm_windows.
 Writes <setting>/<corpus>/{scores.jsonl, metrics.json, convert.json} and summary.json (metrics, calls per video and
 frames per call over the test cohort from units.jsonl, seconds per video from infer.log).
+
+Validation runs (dense.py --split val, directories <setting>/<corpus>_val/; reviewer_additions/README.md part D) go
+through the same function `one`; its evaluator call is given --split val instead of test (the argument is replaced in
+the command `one` builds, nothing else), ids and per-second GT from the same loaders with split "val". Their entry in
+summary.json is <setting> -> "<corpus>_val".
 """
 import argparse
 import importlib.util
 import json
 import re
+import subprocess
 import sys
+import types
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -25,16 +32,27 @@ hc = RE.hc
 CORPORA = ["hatemm", "hateclipseg", "dehate"]
 
 
-def test_cohort(corpus):
-    """Test ids and per-second GT as hier_evidence_common.load_fixed_cohort returns them for the test split (split
-    ids that have a GT array). load_fixed_cohort itself also checks the train features, which are not on uoa-lab2;
-    the evaluator's --require-full-coverage checks the id set independently."""
+def test_cohort(corpus, split="test"):
+    """Test (or validation) ids and per-second GT as hier_evidence_common.load_fixed_cohort returns them for the split
+    (split ids that have a GT array). load_fixed_cohort itself also checks the train features, which are not on
+    uoa-lab2; the evaluator's --require-full-coverage checks the id set independently."""
     from hate_common import data as hdata
-    gt = hdata.gt_arrays(corpus, "test")
-    ids = [v for v in hdata.load_split(corpus, "test") if v in gt]
+    gt = hdata.gt_arrays(corpus, split)
+    ids = [v for v in hdata.load_split(corpus, split) if v in gt]
     if set(ids) != set(gt):
-        raise SystemExit("test GT coverage mismatch for %s" % corpus)
+        raise SystemExit("%s GT coverage mismatch for %s" % (split, corpus))
     return ids, gt
+
+
+def run_with_split(split):
+    """subprocess.run for reeval.one with the evaluator's --split argument set to `split`."""
+    def run(cmd, **kw):
+        cmd = list(cmd)
+        i = cmd.index("--split")
+        assert cmd[i + 1] == "test"
+        cmd[i + 1] = split
+        return subprocess.run(cmd, **kw)
+    return types.SimpleNamespace(run=run)
 
 
 def usage(d, ids):
@@ -70,18 +88,30 @@ def main():
     for sdir in sorted(p for p in OUT.iterdir() if p.is_dir() and not p.name.startswith("_")):
         if a.settings and sdir.name not in a.settings:
             continue
-        for corpus in CORPORA:
-            d = sdir / corpus
+        for corpus, split in [(c, sp) for sp in ("test", "val") for c in CORPORA]:
+            key = corpus if split == "test" else corpus + "_val"
+            d = sdir / key
             if not (d / "predictions.jsonl").exists():
                 continue
-            if corpus not in cohort:
-                cohort[corpus] = test_cohort(corpus)
-            tid, tgt = cohort[corpus]
-            res = RE.one(sdir.name, d, corpus, ".", tid, tgt, OUT)
+            if (corpus, split) not in cohort:
+                cohort[(corpus, split)] = test_cohort(corpus, split)
+            tid, tgt = cohort[(corpus, split)]
+            if split == "test":
+                res = RE.one(sdir.name, d, corpus, ".", tid, tgt, OUT)
+            else:                                # same function; evaluator --split val; outputs in <corpus>_val/
+                made = not (sdir / corpus).exists()
+                RE.subprocess = run_with_split("val")
+                try:
+                    res = RE.one(sdir.name, d, corpus, "../" + key, tid, tgt, OUT)
+                finally:
+                    RE.subprocess = subprocess
+                if made and (sdir / corpus).is_dir() and not any((sdir / corpus).iterdir()):
+                    (sdir / corpus).rmdir()      # empty parent that the "../" output path created
+                res["split"] = "val"
             res.update(usage(d, tid))
-            summ.setdefault(sdir.name, {})[corpus] = res
-            print("%-24s %-11s AP %.4f ROC %.4f within %.4f calls %.1f frames %.2f s/video %s" % (
-                sdir.name, corpus, res["ap"], res["roc"], res["within"], res["calls_per_video"],
+            summ.setdefault(sdir.name, {})[key] = res
+            print("%-24s %-15s AP %.4f ROC %.4f within %.4f calls %.1f frames %.2f s/video %s" % (
+                sdir.name, key, res["ap"], res["roc"], res["within"], res["calls_per_video"],
                 res["frames_per_call_mean"], res["seconds_per_video"]), flush=True)
             summ_path.write_text(json.dumps(summ, indent=1) + "\n")
 

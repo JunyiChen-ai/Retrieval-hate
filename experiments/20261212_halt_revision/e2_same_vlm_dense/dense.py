@@ -14,11 +14,14 @@ Hate-follow-up project at its commit "naive_prompt.py: --window / --no-text / --
     length. Frames per call stay the script's rule (the 1 fps frames inside the window, at most MAX_FRAMES at uniform
     positions; a window that contains no 1 fps frame, i.e. a window shorter than 1 s, takes the nearest frame --
     vllm_common.frames_in). Only `naive_prompt.windows` and the stored native rate are replaced; setting name `u<N>`;
+  - optionally runs on the validation cohort (`--split val`, reviewer_additions/README.md part D): the snapshot then
+    reads the id list and manifest of _val_cohort/ and the Whisper rows of _val_cohort/asr/ (make_val_cohort.py) and
+    the outputs go to <setting>/<corpus>_val/, so no test output is touched;
   - writes to runs/20261212_halt_revision/e2_same_vlm_dense/<setting>/<corpus>/ of this repository.
 Prompt, frame decoding (1 fps JPEG, longer side 640), uniform frame choice, Whisper large-v3 words of the window,
 Yes / No log-odds read-out (bf16 weights, fp32 output layer), window -> 4 fps raster are the snapshot's code.
 
-    python dense.py infer  --arm vlm_qwen25 --dataset HateMM [--window S | --uniform N | --no-text] [--max-frames N]   # GPU
+    python dense.py infer  --arm vlm_qwen25 --dataset HateMM [--window S | --uniform N | --no-text] [--max-frames N] [--split val]   # GPU
     python dense.py raster --arm vlm_qwen25 --dataset HateMM [same flags]                              # CPU
 Evaluation: evaluate.py.
 """
@@ -28,14 +31,26 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 OUT = os.path.join(ROOT, "runs", "20261212_halt_revision", "e2_same_vlm_dense")
 SNAP = os.path.join(OUT, "_hf_code_16104f5")
-# read by the snapshot's modules at import: this repository's test cohorts and the output root
-os.environ["LF_ALT_COHORT_DIR"] = os.path.join(SNAP, "data", "rh_hcs_split", "cohort")
+SPLIT = "test"
+if "--split" in sys.argv:                    # before the snapshot is imported: it reads the cohort directory at import
+    _i = sys.argv.index("--split")
+    SPLIT = sys.argv[_i + 1]
+    del sys.argv[_i:_i + 2]
+    if SPLIT not in ("test", "val"):
+        raise SystemExit("--split test | val")
+VAL = os.path.join(OUT, "_val_cohort")
+# read by the snapshot's modules at import: this repository's test (or validation) cohorts and the output root
+os.environ["LF_ALT_COHORT_DIR"] = VAL if SPLIT == "val" else os.path.join(SNAP, "data", "rh_hcs_split", "cohort")
 os.environ["LF_RUN_ROOT"] = os.path.join(OUT, "_lf")
 sys.path.insert(0, SNAP)
 sys.path.insert(0, os.path.join(SNAP, "experiments", "20261113_lf_baselines"))
 import naive_prompt as NP                                              # noqa: E402
 
-NAME = {"vlm_qwen25": "Qwen2.5-VL-7B", "vlm": "Qwen3-VL-8B"}
+if SPLIT == "val":                           # Whisper rows of the validation videos (same format, make_val_cohort.py)
+    NP.L.ASR_DIR = os.path.join(VAL, "asr")
+    assert all(NP.L.alt_cohort(d) for d in NP.L.DATASETS), "run make_val_cohort.py first"
+
+NAME = {"vlm_qwen25": "Qwen2.5-VL-7B", "vlm": "Qwen3-VL-8B", "vlm_internvl": "InternVL3.5-8B"}
 NP.MODELS["vlm_qwen25"] = "Qwen/Qwen2.5-VL-7B-Instruct"
 NP.FRAME_ARMS = tuple(NP.FRAME_ARMS) + ("vlm_qwen25",)
 DEFAULT_MAX_FRAMES = NP.MAX_FRAMES
@@ -56,7 +71,7 @@ def setting_name(arm):
 
 
 def out_dir(arm, ds):
-    return os.path.join(OUT, setting_name(arm), ds.lower())
+    return os.path.join(OUT, setting_name(arm), ds.lower() + ("_val" if SPLIT == "val" else ""))
 
 
 def main():
