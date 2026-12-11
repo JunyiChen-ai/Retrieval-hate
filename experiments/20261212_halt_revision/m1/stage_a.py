@@ -77,6 +77,15 @@ def make_weight(name):
     raise ValueError(name)
 
 
+def weight_args(var):
+    """s_<x>_<y>: kish:x weights on the video state, kish:y weights on the within-video posteriors."""
+    if var.startswith("s_"):
+        x, y = var[2:].split("_")
+        return {"ll_weight": make_weight(f"kish:{x}"), "ll_weight_scope": "video",
+                "ll_weight_loc": make_weight(f"kish:{y}") if float(y) > 0 else None}
+    return {"ll_weight": make_weight(var), "ll_weight_scope": "video" if var.startswith("g_") else "all"}
+
+
 def select_trials(corpus):
     sel = {}
     for s in SEEDS:
@@ -135,7 +144,7 @@ def main():
                     runs.update(cpolicy.run_batch(
                         model, store, vids[i:i + 64], am, chain, answers, cfg["categories"], max(BUDGETS), a.device,
                         order="frame_eig_chain", plan="wave", prior_weight=w, priors=pri,
-                        ll_weight=make_weight(var), ll_weight_scope="video" if var.startswith("g_") else "all"))
+                        **weight_args(var)))
                 y = np.asarray([labels[v] for v in vids])
                 for B in BUDGETS:
                     sc, calls, pg = {}, [], []
@@ -148,6 +157,11 @@ def main():
                     m = hc.frame_metrics(sc, gt[sp], hate[sp])
                     r = {k: float(m[k]) for k in METS}
                     r["mean_calls"] = float(np.mean(calls))
+                    # prequential score (label-free): summed log predictive probability of the first B observed
+                    # answers of a video, each under the posterior before it; mean over videos, and per call
+                    lp = [np.asarray(runs[v].get("log_pred", []))[:B] for v in vids]
+                    r["log_pred"] = float(np.mean([x.sum() for x in lp]))
+                    r["log_pred_per_call"] = float(sum(x.sum() for x in lp) / max(sum(len(x) for x in lp), 1))
                     r["video_roc_pG"] = float(roc_auc_score(y, pg))
                     yp = np.concatenate([np.asarray(gt[sp][v])[:len(sc[v])] for v in vids if v in hate[sp]])
                     spos = np.concatenate([sc[v][:len(np.asarray(gt[sp][v]))] for v in vids if v in hate[sp]])

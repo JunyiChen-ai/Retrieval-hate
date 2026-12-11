@@ -284,7 +284,7 @@ def run_batch(model, store, vids, am, chain, answers, cats, max_calls, device, o
               record_voi=False, allowed=None, answer_ll=None, make_asker=None, no_nested=False, copy_pi=None,
               copy_mode="both", record_erm=0, no_adjacent=False, dist_weight=None, prior_scale=1.0,
               policy_prior_scale=None, budgets=None, cover=None, prior_weight=None, plan=None, priors=None,
-              first=None, ll_weight=None, ll_weight_scope="all"):
+              first=None, ll_weight=None, ll_weight_scope="all", ll_weight_loc=None):
     """ll_weight (experiments/20261212_halt_revision/m1, None = the method): function (a, b, wave, T) -> weights in
     [0, 1], one per asked answered node of a video (a, b: their interval bounds in asking order; wave: their wave
     index under plan="wave", else zeros). After every answer the log-likelihood rows of ALL the video's answered
@@ -365,7 +365,8 @@ def run_batch(model, store, vids, am, chain, answers, cats, max_calls, device, o
               for b, vt in enumerate(vts)]
     A3 = torch.zeros(fo.N, 3, dtype=torch.float64, device=device)
     assert ll_weight_scope in ("all", "video")
-    A3f = A3.clone() if (ll_weight is not None and ll_weight_scope == "video") else None   # unweighted rows
+    # ll_weight_loc (scope "video" only): weights of the rows behind the within-video posteriors (None = 1)
+    A3f = A3.clone() if (ll_weight is not None and ll_weight_scope == "video") else None
     out = [{"scores": [], "eig": [], "voi": [], "asked": [], "p_G": [], "eig_sum": [], "eig_top3": [], "n_cand": [],
             "erm": [], "ermsum": []}
            for _ in vids]                      # eig_sum / eig_top3: over all candidate questions at that step (README 17.4)
@@ -587,6 +588,9 @@ def run_batch(model, store, vids, am, chain, answers, cats, max_calls, device, o
                 dd = int(_min_distance(tr, anc[b], np.array([node]), [m for m, _ in asked_o[b]])[0])
                 ll = ll * float(dist_weight[min(dd, len(dist_weight) - 1)])
             asked_o[b].append((node, o_idx))
+            if o_idx is not None:                # log predictive probability of the observed answer bin under the
+                out[b].setdefault("log_pred", []).append(float(np.log(max(      # posterior before this answer
+                    float(w @ askers[b].po_s[pos][:, o_idx]), 1e-300))))
             if ll is not None and ll_weight is not None:
                 raw_ll[b].append((node, int(tr["a"][node]), int(tr["b"][node]), wave_id[b], np.asarray(ll)))
                 wts = ll_weight(np.array([r[1] for r in raw_ll[b]]), np.array([r[2] for r in raw_ll[b]]),
@@ -594,8 +598,14 @@ def run_batch(model, store, vids, am, chain, answers, cats, max_calls, device, o
                 rows = np.stack([r[4] for r in raw_ll[b]]) * np.asarray(wts, dtype=np.float64)[:, None]
                 idx = torch.as_tensor(np.array([r[0] for r in raw_ll[b]]) + int(fo.offs[b]), device=device)
                 A3[idx] = torch.as_tensor(rows, dtype=torch.float64, device=device)
-                if A3f is not None:
+                if A3f is not None and ll_weight_loc is None:
                     A3f[fo.offs[b] + node] = torch.as_tensor(ll, dtype=torch.float64, device=device)
+                elif A3f is not None:
+                    wl = ll_weight_loc(np.array([r[1] for r in raw_ll[b]]), np.array([r[2] for r in raw_ll[b]]),
+                                       np.array([r[3] for r in raw_ll[b]]), Ts[b])
+                    A3f[idx] = torch.as_tensor(np.stack([r[4] for r in raw_ll[b]])
+                                               * np.asarray(wl, dtype=np.float64)[:, None],
+                                               dtype=torch.float64, device=device)
             elif ll is not None:
                 A3[fo.offs[b] + node] = torch.as_tensor(ll, dtype=torch.float64, device=device)
                 a_, b_ = int(tr["a"][node]), int(tr["b"][node])
