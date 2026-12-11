@@ -50,11 +50,13 @@ def main():
     vids_of = {"val": list(ids["val"]), "test": list(ids["test"])}
     hate = {sp: {v for v in vs if labels[v] == 1} for sp, vs in vids_of.items()}
     cfg0 = json.loads((trials[0].parent / "summary.json").read_text())["cfg"]
-    qdata.configure_source("soft_both", 8)
+    source = cfg0.get("answer_source", "soft_both")       # the search's own answer cache (e2_halt_qwen3: soft_both_q3)
+    assert qdata.is_soft(source) and not qdata.is_soft5(source) and int(cfg0.get("soft_levels", 8)) == 8
+    qdata.configure_source(source, 8)
     keep = None
     if int(cfg0.get("train_calls", 0)) > 0:
-        keep = qdata.sparse_keys(a.corpus, "soft_both", ids["train"], int(cfg0["train_calls"]), a.seed)
-    answers, _ = qdata.load_answers(a.corpus, "soft_both", keep=keep)
+        keep = qdata.sparse_keys(a.corpus, source, ids["train"], int(cfg0["train_calls"]), a.seed)
+    answers, _ = qdata.load_answers(a.corpus, source, keep=keep)
     store = qdata.Store(a.corpus, vids_of["val"] + vids_of["test"], ["bert"])
     for mp in trials:
         trial = mp.parent
@@ -64,6 +66,7 @@ def main():
         t0 = time.time()
         summary, cfg, model, am, chain = load_trial(trial, a.device, answers, ids, model_factory=make_model)
         assert int(summary["seed"]) == a.seed and int(cfg.get("train_calls", 0)) == int(cfg0.get("train_calls", 0))
+        assert cfg["answer_source"] == source
         w = load_prior_weight(trial)
         assert w is not None
         pri = {}
@@ -74,6 +77,7 @@ def main():
                "host": socket.gethostname(), "created": datetime.now().astimezone().isoformat(),
                "prior_weight": list(w), "train_calls": int(cfg.get("train_calls", 0)),
                "val_calls": int(cfg.get("val_calls", 0)), "vlm_calls": summary.get("vlm_calls"),
+               "answer_source": source,
                "order": "frame_eig_chain", "plan": "wave", "budgets": {}}
         for sp, vids in vids_of.items():
             runs = {}

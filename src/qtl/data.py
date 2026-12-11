@@ -84,6 +84,9 @@ ANSWER_SOURCES = {"k30": "answers_qwen7b_mod5", "words": "answers_words_qwen7b_m
                   # revision 5 step 1 (README section 17.1): soft first-token P(Yes) under the per-dataset
                   # definition, one category, SOFT_LEVELS quantile levels (extract_tree_soft.py)
                   "soft_both": "soft_both_p1", "soft_frames": "soft_frames_p1", "soft_text": "soft_text_p1",
+                  # experiments/20261212_halt_revision/e2_halt_qwen3: soft_both with the frozen VLM replaced by
+                  # Qwen3-VL-8B-Instruct (extract_tree_soft.py --model ... --out-tag q3vl8b); one-category soft source
+                  "soft_both_q3": "soft_both_q3vl8b_p1",
     "soft5_both": "soft5_both_p5", "soft5_frames": "soft5_frames_p5", "soft5_text": "soft5_text_p5"}
 SOFT_LEVELS = 8
 SOFT5_EDGES = "fixed"        # five-category variant: "fixed" = level edges [0.1, 0.5, 1.5] on the expected-level

@@ -20,6 +20,14 @@ Output: data/vlm_tree/<Corpus>/soft_<view>_<prompt>[.shard<i>of<n>].jsonl, one l
     content; ext_<view>_p3[.shard].jsonl, node answer = [p_no, p_some, p_all, mass_no, mass_some, mass_all] (first-token
     masses of the three words among the top-k, the p renormalised over the three).
 Resumes: videos already in the output file are skipped. --limit N (functional check of the parsing only) stops after N videos.
+
+Another VLM (experiments/20261212_halt_revision/e2_halt_qwen3): --model <id> --out-tag <tag> writes
+soft_<view>_<tag>_<prompt>[.shard].jsonl, so the cache of the default model is never touched. --backend hf reads the
+same first-token top-k log-probabilities with Hugging Face transformers instead of vLLM (for a model the installed
+vLLM does not support, e.g. Qwen3-VL): same system / user text, same 4 frames given as one video, frames resized
+here to at most 360*420 pixels on the model's own patch grid (--factor, 32 for Qwen3-VL) and not resized again;
+the frame times given to a processor that writes timestamps (Qwen3-VL) are the seconds from the start of the part.
+With --limit the first-token top-k of the first calls is printed, to check that the Yes / No tokens are read.
 """
 from __future__ import annotations
 
@@ -192,7 +200,8 @@ def extent_mass(top):
     return m
 
 
-def smart_size(h, w, factor=28, max_pixels=MAX_PIXELS, min_pixels=56 * 56):
+def smart_size(h, w, factor=28, max_pixels=MAX_PIXELS, min_pixels=None):
+    min_pixels = 4 * factor * factor if min_pixels is None else min_pixels      # 56 * 56 at the default factor
     hb, wb = max(factor, round(h / factor) * factor), max(factor, round(w / factor) * factor)
     if hb * wb > max_pixels:
         beta = math.sqrt(h * w / max_pixels)
@@ -203,10 +212,72 @@ def smart_size(h, w, factor=28, max_pixels=MAX_PIXELS, min_pixels=56 * 56):
     return hb, wb
 
 
-def load_frames(fdir, idx):
+def load_frames(fdir, idx, factor=28):
     ims = [Image.open(os.path.join(fdir, "%06d.jpg" % i)).convert("RGB") for i in idx]
-    h, w = smart_size(ims[0].height, ims[0].width)
+    h, w = smart_size(ims[0].height, ims[0].width, factor)
     return np.stack([np.asarray(im.resize((w, h), Image.BICUBIC)) for im in ims])
+
+
+class _Top:
+    """One entry of a first-token top-k, with the two fields of vLLM's Logprob that the read-outs use."""
+    __slots__ = ("decoded_token", "logprob")
+
+    def __init__(self, decoded_token, logprob):
+        self.decoded_token, self.logprob = decoded_token, logprob
+
+
+class _Out:
+    __slots__ = ("logprobs", "text")
+
+    def __init__(self, top):
+        self.logprobs = [top]
+        self.text = max(top.values(), key=lambda lp: lp.logprob).decoded_token
+
+
+class HFBackend:
+    """First-token top-k log-probabilities with Hugging Face transformers (prompt p1 / p3: one generated token).
+    Weights in bfloat16, the output layer applied in float32 to the last position only; left padding."""
+
+    def __init__(self, model_id, proc, topk, batch):
+        import torch
+        from transformers import AutoModelForImageTextToText
+        self.torch, self.proc, self.topk, self.batch = torch, proc, topk, batch
+        proc.tokenizer.padding_side = "left"
+        self.model = AutoModelForImageTextToText.from_pretrained(model_id, dtype=torch.bfloat16).to("cuda").eval()
+        self.W = self.model.lm_head.weight.float()
+        self.bias = None if self.model.lm_head.bias is None else self.model.lm_head.bias.float()
+
+    def encode(self, items):
+        text = [it["prompt"] for it in items]
+        if type(self.proc).__name__ == "Qwen3VLProcessor":
+            # this processor writes "<t seconds><|vision_start|>pads<|vision_end|>" per frame pair in place of the
+            # video token alone; without this the chat template's own start / end tokens would wrap them a second
+            # time (the model's format, as transformers 4.57 and vLLM build it, has no outer pair)
+            text = [t.replace("<|vision_start|><|video_pad|><|vision_end|>", "<|video_pad|>", 1) for t in text]
+        kw = {"text": text, "padding": True, "return_tensors": "pt"}
+        if "multi_modal_data" in items[0]:
+            from transformers.video_utils import VideoMetadata
+            vids = [it["multi_modal_data"]["video"] for it in items]
+            kw.update(videos=vids, do_resize=False, do_sample_frames=False, video_metadata=[
+                VideoMetadata(total_num_frames=int(it["dur"]), fps=1.0, duration=float(it["dur"]),
+                              frames_indices=list(it["rel"])) for it in items])
+        return self.proc(**kw)
+
+    def generate(self, items):
+        torch = self.torch
+        order = sorted(range(len(items)), key=lambda i: len(items[i]["prompt"]))
+        outs = [None] * len(items)
+        for s in range(0, len(order), self.batch):
+            sel = order[s:s + self.batch]
+            enc = self.encode([items[i] for i in sel]).to("cuda", torch.bfloat16)
+            assert bool(enc["attention_mask"][:, -1].all())
+            with torch.inference_mode():
+                h = self.model.model(**enc, use_cache=False).last_hidden_state[:, -1].float()
+                lp = torch.log_softmax(torch.nn.functional.linear(h, self.W, self.bias), dim=-1)
+                val, idx = lp.topk(self.topk, dim=-1)
+            for i, v, ix in zip(sel, val.tolist(), idx.tolist()):
+                outs[i] = _Out({t: _Top(self.proc.tokenizer.decode([t]), x) for t, x in zip(ix, v)})
+        return outs
 
 
 def main():
@@ -225,14 +296,21 @@ def main():
     ap.add_argument("--shard", default="0/1", help="i/n: this process takes videos with index %% n == i")
     ap.add_argument("--manifest", default="manifest_words.jsonl")
     ap.add_argument("--limit", type=int, default=0, help="functional check: stop after this many videos")
+    ap.add_argument("--out-tag", default="", help="inserted in the output name (soft_<view>_<tag>_<prompt>): "
+                                                   "required for a model other than the default")
+    ap.add_argument("--backend", default="vllm", choices=("vllm", "hf"))
+    ap.add_argument("--factor", type=int, default=28, help="patch grid of the frame resize (28 Qwen2.5-VL, 32 Qwen3-VL)")
+    ap.add_argument("--hf-batch", type=int, default=32, help="--backend hf: calls per forward pass")
     a = ap.parse_args()
+    assert a.out_tag or a.model == ap.get_default("model"), "a non-default model needs --out-tag"
+    assert a.backend == "vllm" or a.prompt in ("p1", "p3"), "--backend hf reads one token (p1 / p3)"
     from transformers import AutoProcessor
-    from vllm import LLM, SamplingParams
 
     d = CORPUS_DIR[a.corpus]
     base = os.path.join(ROOT, "data", "vlm_tree", d)
     si, sn = (int(x) for x in a.shard.split("/"))
-    prefix = {"p1": "soft_%s_%s", "p5": "soft5_%s_%s", "p3": "ext_%s_%s"}[a.prompt] % (a.view, a.prompt)
+    prefix = {"p1": "soft_%s_%s", "p5": "soft5_%s_%s", "p3": "ext_%s_%s"}[a.prompt] % (
+        a.view + ("_" + a.out_tag if a.out_tag else ""), a.prompt)
     out_path = os.path.join(base, "%s%s.jsonl" % (prefix, "" if sn == 1 else ".shard%dof%d" % (si, sn)))
     done = set()
     if os.path.exists(out_path):
@@ -261,9 +339,13 @@ def main():
             {"role": "user", "content": user_content}]
     template = proc.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
     assert template.count("{USER}") == 1 and (("<|video_pad|>" in template) == (a.view != "text"))
-    llm = LLM(model=a.model, gpu_memory_utilization=a.gpu_mem, max_model_len=a.max_model_len,
-              limit_mm_per_prompt={"image": 0, "video": 1 if a.view != "text" else 0}, seed=0)
-    sp = SamplingParams(temperature=0.0, max_tokens=MAX_TOKENS5 if a.prompt == "p5" else 1, logprobs=a.topk)
+    if a.backend == "hf":
+        hf = HFBackend(a.model, proc, a.topk, a.hf_batch)
+    else:
+        from vllm import LLM, SamplingParams
+        llm = LLM(model=a.model, gpu_memory_utilization=a.gpu_mem, max_model_len=a.max_model_len,
+                  limit_mm_per_prompt={"image": 0, "video": 1 if a.view != "text" else 0}, seed=0)
+        sp = SamplingParams(temperature=0.0, max_tokens=MAX_TOKENS5 if a.prompt == "p5" else 1, logprobs=a.topk)
     pool = ThreadPoolExecutor(16)
     t0, n_calls, n_fail = time.time(), 0, 0
     with open(out_path, "a") as fh:
@@ -278,7 +360,8 @@ def main():
                         text = " ".join(words[:MAX_WORDS])
                     jobs.append((r["id"], na, nb, fdir, idx, text.strip() or NO_SPEECH))
             inputs = []
-            frames = list(pool.map(lambda j: load_frames(j[3], j[4]), jobs)) if a.view != "text" else [None] * len(jobs)
+            frames = (list(pool.map(lambda j: load_frames(j[3], j[4], a.factor), jobs)) if a.view != "text"
+                      else [None] * len(jobs))
             for j, f in zip(jobs, frames):
                 asr = j[5].replace('"', "'")
                 ub, uf, ut = {"p1": (USER_BOTH, USER_FRAMES, USER_TEXT), "p5": (USER5_BOTH, USER5_FRAMES, USER5_TEXT),
@@ -292,11 +375,28 @@ def main():
                 item = {"prompt": template.replace("{USER}", user)}
                 if f is not None:
                     item["multi_modal_data"] = {"video": f}
+                    item["rel"] = [int(i) - int(j[1]) for i in j[4]]     # hf backend: seconds from the node start
+                    item["dur"] = int(j[2]) - int(j[1])
                 inputs.append(item)
-            outs = llm.generate(inputs, sp, use_tqdm=False)
+            if a.backend == "hf":
+                outs0 = hf.generate(inputs)
+            else:
+                outs0 = [o.outputs[0] for o in llm.generate(
+                    [{k: v for k, v in it.items() if k not in ("rel", "dur")} for it in inputs], sp, use_tqdm=False)]
+            if a.limit and s == 0:
+                for j, out0 in list(zip(jobs, outs0))[:8]:
+                    top = sorted(out0.logprobs[0].items(), key=lambda kv: -kv[1].logprob)
+                    print("check %s [%d, %d) top-%d: %s" % (j[0], j[1], j[2], len(top), " ".join(
+                        "%d:%r:%.3f" % (t, lp.decoded_token, math.exp(lp.logprob)) for t, lp in top)), flush=True)
+                mass = [sum(yes_no_mass(o.logprobs[0] if o.logprobs else {})) for o in outs0] if a.prompt == "p1" else []
+                if mass:
+                    print("check: %d calls, Yes + No first-token mass min %.4f median %.4f, calls without Yes / No "
+                          "in the top-%d: %d" % (len(mass), min(mass), float(np.median(mass)), a.topk,
+                                                 sum(m <= 0 for m in mass)), flush=True)
+                    if min(mass) <= 0 or float(np.median(mass)) < 0.9:
+                        raise SystemExit("check FAILED: the Yes / No read-out does not fit this model's first token")
             by_vid = {}
-            for j, o in zip(jobs, outs):
-                out0 = o.outputs[0]
+            for j, out0 in zip(jobs, outs0):
                 if a.prompt == "p1":
                     top = out0.logprobs[0] if out0.logprobs else {}
                     my, mn = yes_no_mass(top)
