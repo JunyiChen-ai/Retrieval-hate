@@ -375,7 +375,7 @@ def main():
                 item = {"prompt": template.replace("{USER}", user)}
                 if f is not None:
                     item["multi_modal_data"] = {"video": f}
-                    item["rel"] = [int(i) - int(j[1]) for i in j[4]]     # hf backend: seconds from the node start
+                    item["rel"] = [max(0, int(i) - int(j[1])) for i in j[4]]     # hf backend: seconds from the node start
                     item["dur"] = int(j[2]) - int(j[1])
                 inputs.append(item)
             if a.backend == "hf":
