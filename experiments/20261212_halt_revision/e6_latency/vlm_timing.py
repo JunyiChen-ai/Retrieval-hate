@@ -73,7 +73,7 @@ def model_path(model_id):
 
 
 class VLM:
-    def __init__(self, model_id, load_model=True):
+    def __init__(self, model_id, load_model=True, device="cuda:0"):
         import torch
         from transformers import AutoModelForImageTextToText, AutoProcessor
         self.torch = torch
@@ -90,7 +90,7 @@ class VLM:
         self.model = None
         if load_model:
             self.model = AutoModelForImageTextToText.from_pretrained(
-                self.path, dtype=torch.bfloat16, device_map="cuda:0", attn_implementation="sdpa").eval()
+                self.path, dtype=torch.bfloat16, device_map=device, attn_implementation="sdpa").eval()
             for p in self.model.parameters():
                 p.requires_grad_(False)
             self.device = self.model.device
@@ -165,7 +165,8 @@ class VLM:
             ny = len(self.yes_ids)
             z = (torch.logsumexp(lg[:, :ny], 1) - torch.logsumexp(lg[:, ny:], 1)).tolist()
             del out, h, lg
-        torch.cuda.synchronize()
+        if self.device.type == "cuda":
+            torch.cuda.synchronize()
         return z
 
 
@@ -330,6 +331,9 @@ def main():
     ap.add_argument("--check", action="store_true",
                     help="CPU check of the inputs only (no model, no GPU): processor output of one HALT call and one "
                          "dense batch per corpus")
+    ap.add_argument("--check-forward", action="store_true",
+                    help="with --check: also load the model on the CPU and run the forward + read-out code on one "
+                         "HALT call and one batch of two 4 s windows (code check, nothing is timed or written)")
     ap.add_argument("--out", default=None, help="output directory (default runs/20261212_halt_revision/e6_latency)")
     a = ap.parse_args()
     global OUT
@@ -338,7 +342,7 @@ def main():
     od = OUT / a.model
     od.mkdir(parents=True, exist_ok=True)
     if a.check:
-        vlm = VLM(MODELS[a.model], load_model=False)
+        vlm = VLM(MODELS[a.model], load_model=a.check_forward, device="cpu")
         print("yes ids", vlm.yes_ids, "no ids", vlm.no_ids)
         for corpus in a.corpora:
             vids, calls = halt_calls(corpus)
@@ -348,6 +352,19 @@ def main():
             enc = vlm.halt_encode(template, name, frames, c[4], c[0], c[1], c[3])
             print(corpus, "HALT call", c[:2], "frames", frames.shape, "tokens", enc["input_ids"].shape,
                   {k: (tuple(v.shape) if hasattr(v, "shape") else v) for k, v in enc.items()})
+            if a.check_forward:
+                z = vlm.margins(enc)[0]
+                print(corpus, "HALT forward: log-odds %.3f, P(yes) %.4f, cached P(yes) %s" % (
+                    z, 1 / (1 + np.exp(-z)), cached_p_yes(corpus, vids[:1])[vids[0]].get((c[0], c[1]))), flush=True)
+                vids, dc = dense_calls(corpus, 4)
+                chunk = dc[vids[0]][:2]
+                enc = vlm.dense_encode([vlm.dense_text(len(c[2]), c[3]) for c in chunk],
+                                       [[open_image(f) for f in c[2]] for c in chunk])
+                zb = vlm.margins(enc)
+                z1 = [vlm.margins(vlm.dense_encode([vlm.dense_text(len(c[2]), c[3])], [[open_image(f) for f in c[2]]]))[0]
+                      for c in chunk]
+                print(corpus, "dense forward: batch of 2", zb, "one at a time", z1, flush=True)
+                continue
             for w in WINDOWS:
                 vids, dc = dense_calls(corpus, w)
                 chunk = dc[vids[0]][:3]
