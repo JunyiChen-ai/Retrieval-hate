@@ -87,7 +87,13 @@ DEFAULTS = {
     "soft_levels": 8, "state1_table": None, "soft5_edges": "fixed",
     "answer_offset": False, "soft_fixed_edges": None,
     "prior_weight": None, "plan": None, "eval_table": None, "first_level": 0,
+    "train_calls": 0, "val_calls": 0,
 }
+# Sparse VLM calls (experiments/20261212_halt_revision/m2): train_calls k > 0 = every training video has at most k
+# asked nodes (data.sparse_keys: the root + depth-stratified random nodes, fixed before training, label-free); the
+# level edges, the answer model and the training loss see only these. val_calls k > 0 = the prior weight is fitted on
+# at most k such nodes per validation video (the checkpoint choice still runs the policy at val_budget calls; the
+# distinct validation nodes it asks over all epochs are counted in summary["val_policy_distinct_calls"]). 0 = all.
 # Revision 7, first level (experiments/20261110_prior_weight/README.md section 10): the policy asks the 2^d equal
 # windows of tree depth d first (in EIG order; qtree.depth_nodes) and continues greedily over all nodes; d = 0 is the
 # greedy policy of revisions 2-6. first_level "validated" = d is a hyper-parameter of the policy at a budget, chosen
@@ -228,7 +234,21 @@ def train(corpus, seed, out_dir, cfg, device, num_workers, model_factory=None):
         fh.write(str(os.getpid()))
     runtime.setup_seed(seed)
     labels, ids, gt, _ = hc.load_fixed_cohort(corpus)
-    answers, T_ans = qdata.load_answers(corpus, cfg["answer_source"])
+    keep, val_keep = None, None
+    if int(cfg["train_calls"]) > 0 or int(cfg["val_calls"]) > 0:
+        assert qdata.is_soft(cfg["answer_source"]) and not qdata.is_soft5(cfg["answer_source"])
+        if int(cfg["train_calls"]) > 0:
+            keep = qdata.sparse_keys(corpus, cfg["answer_source"], ids["train"], int(cfg["train_calls"]), seed)
+        if int(cfg["val_calls"]) > 0:
+            val_keep = qdata.sparse_keys(corpus, cfg["answer_source"], ids["val"], int(cfg["val_calls"]), seed + 1)
+    answers, T_ans = qdata.load_answers(corpus, cfg["answer_source"], keep=keep)
+    answers_wfit = answers if val_keep is None else {
+        v: {ab: o for ab, o in answers[v].items() if ab in val_keep[v]} for v in ids["val"]}
+    val_asked = set()
+    if keep is not None or val_keep is not None:
+        say("sparse calls: train %d nodes kept (%.2f per video), prior-weight fit %d validation nodes (%.2f per video)"
+            % (sum(len(answers[v]) for v in ids["train"]), np.mean([len(answers[v]) for v in ids["train"]]),
+               sum(len(answers_wfit[v]) for v in ids["val"]), np.mean([len(answers_wfit[v]) for v in ids["val"]])))
     if qdata.is_soft(cfg["answer_source"]):
         say("soft answers %s: %d category x %d levels, edges (%s) %s" % (
             cfg["answer_source"], n_cat, n_lev,
@@ -466,11 +486,12 @@ def train(corpus, seed, out_dir, cfg, device, num_workers, model_factory=None):
         pw = None
         if cfg["prior_weight"]:                  # revision 7: label-free prior weights on the validation answers
             pri = pweight.collect(model, store, ids["val"], device)
-            pw = pweight.fit(pri, store, ids["val"], qam, chain, answers, device, mode=cfg["prior_weight"])
+            pw = pweight.fit(pri, store, ids["val"], qam, chain, answers_wfit, device, mode=cfg["prior_weight"])
             runs = ev.run(model, qam, ids["val"], int(cfg["val_budget"]), chain=chain,
                           prior_weight=pweight.as_tuple(pw), priors=pri)
         else:
             runs = ev.run(model, qam, ids["val"], int(cfg["val_budget"]), chain=chain)
+        val_asked.update((v, int(n)) for v in ids["val"] for n in runs[v]["asked"][:int(cfg["val_budget"])])
         vm = hc.frame_metrics(at_budget(runs, int(cfg["val_budget"])), gt["val"], hate_val)
         crit = 0.5 * (vm["pooled_ap"] + vm["pooled_roc"])
         history.append({"epoch": epoch + 1, "loss_g": tot[0], "loss_answers": tot[1], "cma": tot[2],
@@ -501,6 +522,12 @@ def train(corpus, seed, out_dir, cfg, device, num_workers, model_factory=None):
     summary = evaluate(corpus, out_dir, cfg, model, qam, ev, ids, gt, labels, say, chain,
                        None if best["prior_weight"] is None else pweight.as_tuple(best["prior_weight"]))
     summary["prior_weight"] = best["prior_weight"]
+    summary["vlm_calls"] = {
+        "train_nodes": int(sum(len(answers[v]) for v in ids["train"])),
+        "val_weight_fit_nodes": int(sum(len(answers_wfit[v]) for v in ids["val"])),
+        "val_policy_distinct_calls": int(len(val_asked)),
+        "val_union": int(len(val_asked | {(v, int(n)) for v in ids["val"]
+                                          for n in qdata.observed(answers_wfit[v], store.T[v])[0]}))}
     if cfg["first_level"] == "validated":
         summary["first_level"] = {B: r["first_level"] for B, r in summary["fixed"].items()}
         say("first level chosen on validation, per budget: %s" % json.dumps(summary["first_level"]))

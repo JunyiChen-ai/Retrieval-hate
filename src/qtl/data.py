@@ -154,8 +154,41 @@ def soft_edges(p_by_video, split, levels):
     return np.quantile(vals, [k / levels for k in range(1, levels)])
 
 
-def load_answers(corpus, source="k30"):
-    """video id -> {(a, b): answer vector (N_CAT,) int or None}; from answers_qwen7b_mod5.jsonl (and shards).
+def sparse_keys(corpus, source, vids, k, seed):
+    """Sparse VLM calls (experiments/20261212_halt_revision/m2): per video the at most k tree nodes that are asked
+    at all: the root, then one node from each tree depth in turn (depth order shuffled per round, node uniform
+    within the depth, without replacement) until k nodes; fixed before training from (seed, video order) alone,
+    without labels, answers or the network. Returns {video: set of (a, b)}."""
+    P, _T, _split = load_soft_p(corpus, source)
+    rng = np.random.RandomState(int(seed) + 7919)
+    out = {}
+    for v in vids:
+        keys = sorted(P[v], key=lambda ab: (-(ab[1] - ab[0]), ab[0]))
+        if not keys:
+            out[v] = set()
+            continue
+        tr = qtree.tree(_T[v])
+        by_depth = {}
+        for ab in keys[1:]:
+            by_depth.setdefault(int(tr["depth"][tr["index"][ab]]), []).append(ab)
+        levels = [by_depth[d] for d in sorted(by_depth)]
+        for lv in levels:
+            rng.shuffle(lv)
+        keep = [keys[0]]
+        while len(keep) < int(k) and any(levels):
+            order = [i for i in rng.permutation(len(levels)) if levels[i]]
+            for i in order:
+                if len(keep) >= int(k):
+                    break
+                keep.append(levels[i].pop())
+        out[v] = set(keep)
+    return out
+
+
+def load_answers(corpus, source="k30", keep=None):
+    """keep (sparse_keys): {video: set of (a, b)}; the listed videos keep only these nodes, before the level edges
+    are computed (None = every cached node).
+    video id -> {(a, b): answer vector (N_CAT,) int or None}; from answers_qwen7b_mod5.jsonl (and shards).
     source "words" (revision 4, README section 14): the same questions with word-timestamp transcripts.
     source "soft_<view>" (revision 5, README section 17.1): p_yes binned into SOFT_LEVELS quantile levels of the
     training answers, as a single category; configure_source must have been called with the same levels."""
@@ -175,6 +208,8 @@ def load_answers(corpus, source="k30"):
     if is_soft(source):
         assert qtree.N_CAT == 1 and qtree.N_LEV == SOFT_LEVELS, "call data.configure_source(source, levels) first"
         P, T, split = load_soft_p(corpus, source)
+        if keep is not None:
+            P = {v: ({ab: p for ab, p in d.items() if ab in keep[v]} if v in keep else d) for v, d in P.items()}
         edges = soft_edges(P, split, SOFT_LEVELS) if SOFT_FIXED is None else np.asarray(SOFT_FIXED, dtype=np.float64)
         SOFT_EDGES[(corpus, source)] = edges
         out = {v: {k: (None if p is None else np.array([int(np.searchsorted(edges, p, side="right"))], dtype=np.int64))
