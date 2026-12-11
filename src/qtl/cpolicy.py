@@ -284,8 +284,13 @@ def run_batch(model, store, vids, am, chain, answers, cats, max_calls, device, o
               record_voi=False, allowed=None, answer_ll=None, make_asker=None, no_nested=False, copy_pi=None,
               copy_mode="both", record_erm=0, no_adjacent=False, dist_weight=None, prior_scale=1.0,
               policy_prior_scale=None, budgets=None, cover=None, prior_weight=None, plan=None, priors=None,
-              first=None):
-    """allowed (diagnostic arm, README section 12): per video, the node ids that may be asked (None = every
+              first=None, ll_weight=None):
+    """ll_weight (experiments/20261212_halt_revision/m1, None = the method): function (a, b, wave, T) -> weights in
+    [0, 1], one per asked answered node of a video (a, b: their interval bounds in asking order; wave: their wave
+    index under plan="wave", else zeros). After every answer the log-likelihood rows of ALL the video's answered
+    nodes are rewritten as weight x log P(o | s) (weighted composite likelihood for nested, correlated answers); the
+    posterior, the question scores and every recorded statistic use the reweighted rows.
+    allowed (diagnostic arm, README section 12): per video, the node ids that may be asked (None = every
     queryable node). answer_ll (diagnostic, concern_diagnostics.py): function (video index, node id) -> the (3,)
     log-likelihood of the observation to use instead of the cached VLM answer, or None for no observation
     (None = the cached answers, the method). make_asker (diagnostic, answer_model_ceiling.py): function (video index,
@@ -371,6 +376,8 @@ def run_batch(model, store, vids, am, chain, answers, cats, max_calls, device, o
                                              for b, a in enumerate(askers)]
     nest = [np.zeros(len(a.q), dtype=bool) for a in askers]   # plan: nodes nested with an asked node
     asked_o = [[] for _ in vids]                 # per video: (node, outcome index or None) of the asked nodes
+    raw_ll = [[] for _ in vids]                  # ll_weight: (node, a, b, wave, log-likelihood row) of the answers
+    wave_id = [0 for _ in vids]
     anc = [None for _ in vids]
     p0 = None
     budgets = [max_calls] * len(vids) if budgets is None else [int(x) for x in budgets]
@@ -447,6 +454,7 @@ def run_batch(model, store, vids, am, chain, answers, cats, max_calls, device, o
             elif plan == "wave":
                 if nest[b][cand].all():
                     nest[b][:] = False
+                    wave_id[b] += 1
                 if not nest[b][cand].all():
                     cand = cand[~nest[b][cand]]
             if cov[b] is not None and cover == "root" and not asked_o[b] and asker.q[0] == 0 and rem[b][0]:
@@ -570,7 +578,14 @@ def run_batch(model, store, vids, am, chain, answers, cats, max_calls, device, o
                 dd = int(_min_distance(tr, anc[b], np.array([node]), [m for m, _ in asked_o[b]])[0])
                 ll = ll * float(dist_weight[min(dd, len(dist_weight) - 1)])
             asked_o[b].append((node, o_idx))
-            if ll is not None:
+            if ll is not None and ll_weight is not None:
+                raw_ll[b].append((node, int(tr["a"][node]), int(tr["b"][node]), wave_id[b], np.asarray(ll)))
+                wts = ll_weight(np.array([r[1] for r in raw_ll[b]]), np.array([r[2] for r in raw_ll[b]]),
+                                np.array([r[3] for r in raw_ll[b]]), Ts[b])
+                rows = np.stack([r[4] for r in raw_ll[b]]) * np.asarray(wts, dtype=np.float64)[:, None]
+                idx = torch.as_tensor(np.array([r[0] for r in raw_ll[b]]) + int(fo.offs[b]), device=device)
+                A3[idx] = torch.as_tensor(rows, dtype=torch.float64, device=device)
+            elif ll is not None:
                 A3[fo.offs[b] + node] = torch.as_tensor(ll, dtype=torch.float64, device=device)
                 a_, b_ = int(tr["a"][node]), int(tr["b"][node])
                 llr[b][a_:b_] += ll[2] - ll[0]
