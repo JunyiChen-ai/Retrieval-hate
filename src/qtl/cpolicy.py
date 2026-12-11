@@ -284,12 +284,16 @@ def run_batch(model, store, vids, am, chain, answers, cats, max_calls, device, o
               record_voi=False, allowed=None, answer_ll=None, make_asker=None, no_nested=False, copy_pi=None,
               copy_mode="both", record_erm=0, no_adjacent=False, dist_weight=None, prior_scale=1.0,
               policy_prior_scale=None, budgets=None, cover=None, prior_weight=None, plan=None, priors=None,
-              first=None, ll_weight=None):
+              first=None, ll_weight=None, ll_weight_scope="all"):
     """ll_weight (experiments/20261212_halt_revision/m1, None = the method): function (a, b, wave, T) -> weights in
     [0, 1], one per asked answered node of a video (a, b: their interval bounds in asking order; wave: their wave
     index under plan="wave", else zeros). After every answer the log-likelihood rows of ALL the video's answered
     nodes are rewritten as weight x log P(o | s) (weighted composite likelihood for nested, correlated answers); the
     posterior, the question scores and every recorded statistic use the reweighted rows.
+    ll_weight_scope "video": the reweighted rows enter only the video-level posterior P(G = 1 | answers); the
+    per-second posterior given G = 1 and the node marginals keep the unweighted rows (p_t = P_w(G = 1) r_t): answers
+    of one video share noise, so they are discounted as evidence on the video state, while differences between the
+    answers of one video keep their full weight for localisation.
     allowed (diagnostic arm, README section 12): per video, the node ids that may be asked (None = every
     queryable node). answer_ll (diagnostic, concern_diagnostics.py): function (video index, node id) -> the (3,)
     log-likelihood of the observation to use instead of the cached VLM answer, or None for no observation
@@ -360,6 +364,8 @@ def run_batch(model, store, vids, am, chain, answers, cats, max_calls, device, o
     askers = [policy.Asker(vt, am, cats) if make_asker is None else make_asker(b, vt)
               for b, vt in enumerate(vts)]
     A3 = torch.zeros(fo.N, 3, dtype=torch.float64, device=device)
+    assert ll_weight_scope in ("all", "video")
+    A3f = A3.clone() if (ll_weight is not None and ll_weight_scope == "video") else None   # unweighted rows
     out = [{"scores": [], "eig": [], "voi": [], "asked": [], "p_G": [], "eig_sum": [], "eig_top3": [], "n_cand": [],
             "erm": [], "ermsum": []}
            for _ in vids]                      # eig_sum / eig_top3: over all candidate questions at that step (README 17.4)
@@ -397,6 +403,9 @@ def run_batch(model, store, vids, am, chain, answers, cats, max_calls, device, o
             cov[b] = [fine, {0}, min(budgets[b] - first, int(fine[0]))]
     for step in range(max_calls + 1):
         pG, m, p = ctree.marginals(fo, S, G, A3, chain, PHI)
+        if A3f is not None:                      # video state from the weighted rows, the rest from the unweighted
+            pGf, m, pf = ctree.marginals(fo, S, G, A3f, chain, PHI)
+            p = pf / pGf.clamp(min=1e-300)[:, None] * pG[:, None]
         pG, m, p = pG.cpu().numpy(), m.cpu().numpy(), p.cpu().numpy()
         pGq, mq, pq = pG, m, p
         if policy_prior_scale is not None:       # diagnostic (experiments/20261109_tree_within): the questions are
@@ -585,6 +594,8 @@ def run_batch(model, store, vids, am, chain, answers, cats, max_calls, device, o
                 rows = np.stack([r[4] for r in raw_ll[b]]) * np.asarray(wts, dtype=np.float64)[:, None]
                 idx = torch.as_tensor(np.array([r[0] for r in raw_ll[b]]) + int(fo.offs[b]), device=device)
                 A3[idx] = torch.as_tensor(rows, dtype=torch.float64, device=device)
+                if A3f is not None:
+                    A3f[fo.offs[b] + node] = torch.as_tensor(ll, dtype=torch.float64, device=device)
             elif ll is not None:
                 A3[fo.offs[b] + node] = torch.as_tensor(ll, dtype=torch.float64, device=device)
                 a_, b_ = int(tr["a"][node]), int(tr["b"][node])

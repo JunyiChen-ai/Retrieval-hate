@@ -48,6 +48,7 @@ def _mean_over(x, a, b):
 
 def make_weight(name):
     """Weight rules. m_n = mean over the node's seconds of the number of asked nodes covering the second (>= 1)."""
+    name = name[2:] if name.startswith("g_") else name    # g_<rule>: the rule's weights on the video state only
     kind, _, arg = name.partition(":")
     x = float(arg) if arg else None
     if kind == "base":
@@ -56,6 +57,8 @@ def make_weight(name):
         return lambda a, b, w, T: 1.0 / (1.0 + (_mean_over(_cover(a, b, T), a, b) - 1.0) * x)
     if kind == "pow":             # weight m^-x (attempt 1)
         return lambda a, b, w, T: _mean_over(_cover(a, b, T), a, b) ** (-x)
+    if kind == "one":             # total weight 1 over the video's answers (their mean log-likelihood)
+        return lambda a, b, w, T: np.full(len(a), 1.0 / len(a))
     if kind == "fnorm":           # every second's total answer weight is 1: weight = mean over the node of 1 / cover
         return lambda a, b, w, T: _mean_over(1.0 / np.maximum(_cover(a, b, T), 1.0), a, b)
     if kind == "wave":            # first wave weight 1, later waves x (attempt 2)
@@ -132,7 +135,7 @@ def main():
                     runs.update(cpolicy.run_batch(
                         model, store, vids[i:i + 64], am, chain, answers, cfg["categories"], max(BUDGETS), a.device,
                         order="frame_eig_chain", plan="wave", prior_weight=w, priors=pri,
-                        ll_weight=make_weight(var)))
+                        ll_weight=make_weight(var), ll_weight_scope="video" if var.startswith("g_") else "all"))
                 y = np.asarray([labels[v] for v in vids])
                 for B in BUDGETS:
                     sc, calls, pg = {}, [], []
