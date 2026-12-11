@@ -87,8 +87,15 @@ DEFAULTS = {
     "soft_levels": 8, "state1_table": None, "soft5_edges": "fixed",
     "answer_offset": False, "soft_fixed_edges": None,
     "prior_weight": None, "plan": None, "eval_table": None, "first_level": 0,
-    "train_calls": 0, "val_calls": 0,
+    "train_calls": 0, "val_calls": 0, "length_slope": "shared",
 }
+# State-specific length slope (experiments/20261212_halt_revision/reviewer_additions/README.md part C): length_slope
+# "state" with answer_model "anchored_shared" = the table of the harmful state gets its own intercept and length slope,
+# P(o = l | z = 1, u) = softmax_l(theta_1l + omega_1l u), learned jointly with the network through the answer term of
+# the training loss (-log P(answers | G = Y, x) / n_answers; only harmful training videos reach these parameters),
+# from the anchored_shared fit as the start (omega_1 = omega_0, theta_1 from the harmful roots), with the chain's
+# learning rate lr_answer. The table of state 0 (theta_0, omega_0: negative training videos) stays fixed. "shared"
+# (default) = one slope for both states, the answer model fixed before training (revisions 6, 7).
 # Sparse VLM calls (experiments/20261212_halt_revision/m2): train_calls k > 0 = every training video has at most k
 # asked nodes (data.sparse_keys: the root + depth-stratified random nodes, fixed before training, label-free); the
 # level edges, the answer model and the training loss see only these. val_calls k > 0 = the prior weight is fitted on
@@ -313,6 +320,20 @@ def train(corpus, seed, out_dir, cfg, device, num_workers, model_factory=None):
                            cfg["categories"], omega0).to(device)
     if anchored:
         am.requires_grad_(False)
+    assert cfg["length_slope"] in ("shared", "state")
+    state_slope = cfg["length_slope"] == "state"
+    if state_slope:
+        assert cfg["answer_model"] == "anchored_shared" and n_state == 2 and cfg["length_term"] \
+            and not cfg["answer_offset"] and cfg["objective"] == "tree" and cfg["prior"] == "chain", \
+            "length_slope state: the anchored_shared two-state model, trained through the tree's answer term"
+        slope_start = {"theta": am.theta.detach().cpu().numpy().copy(), "omega": am.omega.detach().cpu().numpy().copy()}
+        am.theta.requires_grad_(True)
+        am.omega.requires_grad_(True)
+        keep = torch.zeros_like(am.theta)
+        keep[:, 1] = 1.0                         # only the row of the harmful state moves; state 0 stays as fitted
+        am.theta.register_hook(lambda gr: gr * keep)
+        am.omega.register_hook(lambda gr: gr * keep)
+        say("length_slope state: theta_1, omega_1 learned jointly (start: the shared fit); theta_0, omega_0 fixed")
     oam, offset_info = None, None
     if cfg["answer_offset"]:
         assert cfg["answer_model"] == "anchored" and n_state == 2 and not cfg["length_term"], \
@@ -361,7 +382,8 @@ def train(corpus, seed, out_dir, cfg, device, num_workers, model_factory=None):
                                   cfg["chain_form"] == "normalized")).to(device)
     # the answer model and the chain have few parameters and start from data-driven values; with the network's
     # learning rate they did not move from their start (README section 7.3), so they get their own rate
-    small = ([] if anchored else list(am.parameters())) + (list(chain.parameters()) if use_chain else [])
+    small = ([] if anchored and not state_slope else list(am.parameters())) \
+        + (list(chain.parameters()) if use_chain else [])
     const = cfg["backbone"] == "const"           # its two scalars get the small-parameter rate, like the chain
     if const:
         small = small + list(model.parameters())
@@ -537,6 +559,17 @@ def train(corpus, seed, out_dir, cfg, device, num_workers, model_factory=None):
             % json.dumps(summary["tree_mode_share"]))
     if offset_info is not None:
         summary["answer_offset_fit"] = offset_info
+    if state_slope:                              # the selected epoch's table next to its start (the shared fit)
+        c0 = cfg["categories"][0]
+        summary["length_slope_fit"] = {
+            "theta_start": slope_start["theta"][c0].tolist(), "omega_start": slope_start["omega"][c0].tolist(),
+            "theta": am.theta.detach().cpu().numpy()[c0].tolist(), "omega": am.omega.detach().cpu().numpy()[c0].tolist(),
+            "len_mu": am.len_mu, "len_sd": am.len_sd}
+        assert np.array_equal(am.theta.detach().cpu().numpy()[:, 0], slope_start["theta"][:, 0]) and \
+            np.array_equal(am.omega.detach().cpu().numpy()[:, 0], slope_start["omega"][:, 0]), "state 0 moved"
+        say("length_slope state: omega_1 %s (start %s)" % (
+            np.round(summary["length_slope_fit"]["omega"][1], 3).tolist(),
+            np.round(summary["length_slope_fit"]["omega_start"][1], 3).tolist()))
     summary.update({"corpus": corpus, "seed": seed, "cfg": cfg, "best_epoch": best["epoch"],
                     "val_criterion": best["crit"], "history": history, "host": socket.gethostname(),
                     "code": git_describe()})
