@@ -65,7 +65,7 @@ B_MAX = 4096
 
 def model_path(model_id):
     name = "models--" + model_id.replace("/", "--")
-    for hub in (OUT / "_hf_home" / "hub", Path.home() / ".cache" / "huggingface" / "hub"):
+    for hub in (ROOT / "runs" / "20261212_halt_revision" / "e6_latency" / "_hf_home" / "hub", Path.home() / ".cache" / "huggingface" / "hub"):
         for snap in sorted(glob.glob(str(hub / name / "snapshots" / "*"))):
             if glob.glob(os.path.join(snap, "*.safetensors")) and os.path.exists(os.path.join(snap, "config.json")):
                 return snap
@@ -81,7 +81,10 @@ class VLM:
         self.proc = AutoProcessor.from_pretrained(self.path)
         self.tok = self.proc.tokenizer
         self.tok.padding_side = "left"
-        self.img_kw = {"size": {"shortest_edge": MIN_PIXELS, "longest_edge": MAX_PIXELS}}
+        # the pixel bounds of the dense rows (snapshot Judge: size = {shortest_edge, longest_edge}); given here as
+        # min_pixels / max_pixels because this transformers version ignores `size` for a processor whose config
+        # carries min_pixels / max_pixels (Qwen2.5-VL). dense_encode checks that the cap is honoured.
+        self.img_kw = {"min_pixels": MIN_PIXELS, "max_pixels": MAX_PIXELS}
         self.factor = 32 if "Qwen3" in model_id else 28               # patch grid of HALT's frame resize
         self.yes_ids, self.no_ids = self.label_ids("Yes"), self.label_ids("No")
         self.model = None
@@ -112,8 +115,13 @@ class VLM:
     def dense_encode(self, texts, images):
         """texts: B rendered prompts; images: B lists of PIL images."""
         flat = [im for ims in images for im in ims]
-        return self.proc(text=list(texts), images=flat, return_tensors="pt", add_special_tokens=False, padding=True,
-                         **self.img_kw)
+        enc = self.proc(text=list(texts), images=flat, return_tensors="pt", add_special_tokens=False, padding=True,
+                        **self.img_kw)
+        patch = self.proc.image_processor.patch_size
+        px = int((enc["image_grid_thw"][:, 1] * enc["image_grid_thw"][:, 2]).max()) * patch * patch
+        if px > MAX_PIXELS:
+            raise SystemExit("pixel cap not honoured: %d > %d" % (px, MAX_PIXELS))
+        return enc
 
     def halt_template(self, corpus):
         D = ETS.DEFINITIONS[corpus]
