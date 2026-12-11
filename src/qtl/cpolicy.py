@@ -117,11 +117,15 @@ def _chain_switch_rate(chain):
     return (2.0 * p01 * p10) / max(p01 + p10, 1e-12)
 
 
-def _frame_eig_chain(po, tr, nodes, p, pG, mm, switch_rate):
+def _frame_eig_chain(po, tr, nodes, p, pG, mm, switch_rate, count="chain"):
     """Chain-calibrated Frame-Level EIG (experiments/20261130_dynamic_query): expected per-second binary-entropy
     reduction weighted by the Markov chain's effective number of independent segments N_eff(L) = 1 + (L - 1) r_switch,
     summed over the inside region I_n (exact Bayes update) and outside region [0, T) \\ I_n (global video-state
-    update). Zero hyperparameters; seamlessly adapts depth per video and per step."""
+    update). Zero hyperparameters; seamlessly adapts depth per video and per step.
+    count (control, experiments/20261212_halt_revision/controls; "chain" = the method): the weight that multiplies the
+    mean per-second entropy reduction of a region of L seconds: "chain" = 1 + (L - 1) r_switch, "length" = L (the plain
+    sum over the region's seconds), "one" = 1 (the plain mean over the region's seconds)."""
+    assert count in ("chain", "length", "one")
     p = np.asarray(p, dtype=np.float64)
     T = len(p)
     N = len(nodes)
@@ -154,8 +158,11 @@ def _frame_eig_chain(po, tr, nodes, p, pG, mm, switch_rate):
         cout = np.concatenate([np.zeros((m_n, 1), dtype=np.float64), np.cumsum(hout_mat, axis=1)], axis=1)
         dh_out[st:ed] = cout[:, -1] - (cout[rows, bi] - cout[rows, ai])
 
-    val = (dh_in / L) * (1.0 + (L - 1.0) * switch_rate)
     not_root = ~((a == 0) & (b_ == T))
+    if count != "chain":                                              # controls: frame sum / frame mean
+        w_in, w_out = (L, L_out) if count == "length" else (np.ones_like(L), np.ones_like(L_out))
+        return (dh_in / L) * w_in + np.where(not_root, (dh_out / L_out) * w_out, 0.0)
+    val = (dh_in / L) * (1.0 + (L - 1.0) * switch_rate)
     val = val + np.where(not_root, (dh_out / L_out) * (1.0 + (L_out - 1.0) * switch_rate), 0.0)
     return val
 
@@ -334,7 +341,8 @@ def run_batch(model, store, vids, am, chain, answers, cats, max_calls, device, o
     before any other node (in the order's objective among them); once they are all asked, the policy continues
     over all remaining nodes. With the nodes of one tree depth this is the breadth-first start."""
     assert copy_mode in ("both", "eig", "lik")
-    assert plan in (None, "disjoint", "wave") and (plan is None or order in ("eig", "eer", "spread", "eig_loc", "frame_eig_chain"))
+    assert plan in (None, "disjoint", "wave") and (
+        plan is None or callable(order) or order in ("eig", "eer", "spread", "eig_loc", "frame_eig_chain"))
     switch_rate = _chain_switch_rate(chain) if order == "frame_eig_chain" else 0.0
     copy_eig = copy_pi is not None and copy_mode in ("both", "eig")
     copy_lik = copy_pi is not None and copy_mode in ("both", "lik")
@@ -511,6 +519,14 @@ def run_batch(model, store, vids, am, chain, answers, cats, max_calls, device, o
                 j = int(np.argmax(e))
             elif order == "frame_eig_chain":     # per-video dynamic querying (experiments/20261130_dynamic_query)
                 e = _frame_eig_chain(asker.po_s[cand], vts[b].tr, nodes, pq[b, :Ts[b]], pGq[b], mm, switch_rate)
+                j = int(np.argmax(e))
+            elif callable(order):                # controls (experiments/20261212_halt_revision/controls): order is a
+                # function of the step's state that returns one value per candidate (after the same `first`,
+                # plan and cover masking as every other order); the candidate with the largest value is asked
+                e = np.asarray(order(types.SimpleNamespace(
+                    b=b, vid=vids[b], step=step, T=Ts[b], asker=asker, vt=vts[b], cand=cand, nodes=nodes, mm=mm, w=w,
+                    p=pq[b, :Ts[b]], pG=float(pGq[b]), m_all=mq, off=int(off), fo=fo, S=S, G=G, A3=A3, PHI=PHI,
+                    chain=chain)), dtype=np.float64)
                 j = int(np.argmax(e))
             else:
                 e = asker.eig(cand[:1], w[:1])
