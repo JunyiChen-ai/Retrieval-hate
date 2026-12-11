@@ -7,8 +7,8 @@ The model is loaded once and warmed up; load time is written to load.json and is
 HALT calls (--model qwen25 = HALT's VLM; qwen3 = the same prompts on Qwen3-VL-8B, timing only):
   the nodes of plan_<corpus>.json (halt_policy.py) in asking order, one call at a time; each call = read the node's
   4 cached 1 fps JPEG frames and resize them (extract_tree_soft.py load_frames, max_pixels 360 * 420), build the
-  prompt (per-dataset definition + node transcript, extract_tree_soft.py templates, frames as one video input),
-  processor, forward, read-out. The next call starts only after the previous answer is back.
+  prompt (per-dataset definition + node transcript, extract_tree_soft.py templates, frames as one video input,
+  through that file's transformers input path HFBackend.encode), forward, read-out. The next call starts only after the previous answer is back.
 Dense calls (both models): the settings of e2_same_vlm_dense (snapshot naive_prompt.py, imported unchanged for the
   windows, the frame choice, the window transcript and the prompt): fixed windows of 4 / 8 / 16 / 32 s, the window's
   1 fps frames (at most 8 at uniform positions), the Whisper words of the window, images capped by the processor at
@@ -37,6 +37,7 @@ import socket
 import sys
 import time
 import traceback
+import types
 
 import numpy as np
 
@@ -81,8 +82,7 @@ class VLM:
         self.tok = self.proc.tokenizer
         self.tok.padding_side = "left"
         self.img_kw = {"size": {"shortest_edge": MIN_PIXELS, "longest_edge": MAX_PIXELS}}
-        # Qwen3-VL's video processor resamples frames by default; HALT passes its 4 chosen frames as they are
-        self.video_kw = {"do_sample_frames": False} if "Qwen3" in model_id else {}
+        self.factor = 32 if "Qwen3" in model_id else 28               # patch grid of HALT's frame resize
         self.yes_ids, self.no_ids = self.label_ids("Yes"), self.label_ids("No")
         self.model = None
         if load_model:
@@ -125,13 +125,17 @@ class VLM:
         assert template.count("{USER}") == 1 and "<|video_pad|>" in template
         return template, D["name"]
 
-    def halt_encode(self, template, name, frames, text):
+    def halt_encode(self, template, name, frames, text, a, b, idx):
+        """One HALT call's model inputs: extract_tree_soft.py's prompt and its transformers input path
+        (HFBackend.encode, unchanged: the 4 frames as one video, not resized or resampled again)."""
         words = text.split()
         if len(words) > ETS.MAX_WORDS:
             text = " ".join(words[:ETS.MAX_WORDS])
         asr = (text.strip() or ETS.NO_SPEECH).replace('"', "'")
-        prompt = template.replace("{USER}", ETS.USER_BOTH.format(asr=asr, name=name))
-        return self.proc(text=[prompt], videos=[frames], return_tensors="pt", **self.video_kw)
+        item = {"prompt": template.replace("{USER}", ETS.USER_BOTH.format(asr=asr, name=name)),
+                "multi_modal_data": {"video": frames}, "rel": [max(0, int(i) - int(a)) for i in idx],
+                "dur": int(b) - int(a)}
+        return ETS.HFBackend.encode(types.SimpleNamespace(proc=self.proc), [item])
 
     # ---- forward
     def margins(self, enc):
@@ -226,9 +230,9 @@ def run_halt(vlm, corpus, mkey):
 
     def call(c):
         t0 = time.perf_counter()
-        frames = ETS.load_frames(c[2], c[3])
+        frames = ETS.load_frames(c[2], c[3], vlm.factor)
         t1 = time.perf_counter()
-        enc = vlm.halt_encode(template, name, frames, c[4])
+        enc = vlm.halt_encode(template, name, frames, c[4], c[0], c[1], c[3])
         t2 = time.perf_counter()
         z = vlm.margins(enc)[0]
         t3 = time.perf_counter()
@@ -332,8 +336,8 @@ def main():
             vids, calls = halt_calls(corpus)
             template, name = vlm.halt_template(corpus)
             c = calls[vids[0]][0]
-            frames = ETS.load_frames(c[2], c[3])
-            enc = vlm.halt_encode(template, name, frames, c[4])
+            frames = ETS.load_frames(c[2], c[3], vlm.factor)
+            enc = vlm.halt_encode(template, name, frames, c[4], c[0], c[1], c[3])
             print(corpus, "HALT call", c[:2], "frames", frames.shape, "tokens", enc["input_ids"].shape,
                   {k: (tuple(v.shape) if hasattr(v, "shape") else v) for k, v in enc.items()})
             for w in WINDOWS:
