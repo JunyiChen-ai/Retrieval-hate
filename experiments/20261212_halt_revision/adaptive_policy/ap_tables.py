@@ -141,7 +141,7 @@ def bootstrap(S, corpus, pa, sa, pb, sb, K, n, rng):
     return point, np.quantile(D, .025, axis=0), np.quantile(D, .975, axis=0), (D > 0).mean(0)
 
 
-def final(cand, n_boot, out, protocols, extra):
+def final(cand, n_boot, out, protocols, extra, boot_ks=(8,)):
     lines, js = [], {}
     rows = [cand, "uniform", "oneshot", "halt"] + list(extra)
     for corpus in C.CORPORA:
@@ -168,17 +168,18 @@ def final(cand, n_boot, out, protocols, extra):
                     js[f"{corpus}|{prot}|{p}|{K}"] = {"mean": v.mean(0).tolist(), "seeds": v.tolist(), "calls": c,
                                                       "trials": [sel[p][s].name for s in C.SEEDS]}
             lines += [f"\n{NAMES[corpus]}, {title}: {cand} - baseline, 3-seed mean difference"
-                      + (f" [95% paired bootstrap interval over test videos, {n_boot} resamples]" if n_boot else "")
+                      + (f" [95% paired bootstrap interval over test videos, {n_boot} resamples, at K = "
+                         f"{', '.join(map(str, boot_ks))}]" if n_boot else "")
                       + ", seeds with a positive difference\n",
                       "| K | against | AP | ROC | W-AUC |", "|---|---|---|---|---|"]
             for K in A.KS:
                 va, _ = values(corpus, cand, sel[cand], K)
                 for b in rows[1:]:
                     vb, _ = values(corpus, b, sel[b], K)
-                    if va is None or vb is None:
+                    if va is None or vb is None or b == cand:
                         continue
                     d = va - vb
-                    if n_boot:
+                    if n_boot and K in boot_ks:
                         rng = np.random.default_rng([20261212, K])
                         pt, lo, hi, share = bootstrap(S, corpus, cand, sel[cand], b, sel[b], K, n_boot, rng)
                         assert np.allclose(pt, d.mean(0), atol=2e-3), (pt, d.mean(0))
@@ -204,12 +205,13 @@ def main():
     ap.add_argument("--extra", nargs="*", default=[])
     ap.add_argument("--protocols", nargs="+", default=["own", "V", "O"])
     ap.add_argument("--boot", type=int, default=0)
+    ap.add_argument("--boot-ks", nargs="+", type=int, default=[8])
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
     if a.mode == "screen":
         screen(a.policies, a.out or "tables_screen")
     else:
-        final(a.cand, a.boot, a.out or f"tables_final_{a.cand}", a.protocols, a.extra)
+        final(a.cand, a.boot, a.out or f"tables_final_{a.cand}", a.protocols, a.extra, tuple(a.boot_ks))
 
 
 if __name__ == "__main__":
