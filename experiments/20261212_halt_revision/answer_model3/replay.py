@@ -155,7 +155,7 @@ def main():
             res = {"trial": str(trial.relative_to(C.ROOT)), "seed": seed, "corpus": a.corpus, "variant": var,
                    "host": socket.gethostname(), "created": datetime.now().astimezone().isoformat(),
                    "prior_weight_saved": list(loaded[4]), "prior_weight_used": list(model[1]),
-                   "max_budget": a.max_budget, "model": None if spec == "ck" else model[0].to_json(), "splits": {}}
+                   "max_budget": a.max_budget, "model": model[0].to_json() if hasattr(model[0], "to_json") else None, "splits": {}}
             arrays = {}
             for sp in a.splits:
                 mets, arrs = run_variant(cp, loaded, model, pol, kish, sp, max_b)

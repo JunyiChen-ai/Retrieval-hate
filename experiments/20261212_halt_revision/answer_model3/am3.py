@@ -6,12 +6,14 @@ second in the node, 2 = G = 1 and a hateful second in the node. Answer level o_n
 of the soft P(Yes) the checkpoints read):
 
   kind "ord" (ordered logit):   P(o_n <= l | s, k) = sigmoid(tau_l - eta),
-                                eta = alpha_s + beta_s u_n + sigma_{G} z_k,      alpha_0 = 0
-  kind "tilt" (tilted table):   P(o_n = l | s, k) = softmax_l(theta_{s,l} + (beta_s u_n + sigma_{G} z_k) c_l),
+                                eta = alpha_s + beta_s u_n + sigma_s z_k,        alpha_0 = 0
+  kind "tilt" (tilted table):   P(o_n = l | s, k) = softmax_l(theta_{s,l} + (beta_s u_n + sigma_s z_k) c_l),
                                 c_l = l / 7 - 1/2
 
-u_n = standardised log node length (the checkpoints' standardisation). The class is a video-level offset b = sigma_G
-z_k on the latent answer scale: b ~ N(0, sigma_0^2) in a non-hateful video and N(0, sigma_1^2) in a hateful one; the
+u_n = standardised log node length (the checkpoints' standardisation). The class is a standard normal video variable
+z shared by all answers of the video, with a scale per node state: sigma_0 in a non-hateful video; sigma_1 (hate-free
+nodes) and sigma_2 (nodes with hate) in a hateful one (default sigma_2 = sigma_1: one offset per video; option "s":
+sigma_2 free, i.e. the video component may load differently on the nodes with hate); the
 normal is integrated on a grid of C equally spaced points z_k in [-3, 3] with normalised normal weights w_k, so the
 classes are the grid points and C is a numerical accuracy setting (fits: 41 points; inference: C points). C = 1 (z = 0) is the model without the shared component: answers independent given the
 node states, three rows.
@@ -58,7 +60,7 @@ def _tau(t0, d):
 
 def rows(kind, P, u, z):
     """log P(o = l | s, k): (C, n, 3, L) torch double. P: dict of tensors; u (n,), z (C,)."""
-    sg = torch.stack([P["sigma"][0], P["sigma"][1], P["sigma"][1]])                      # per state
+    sg = P["sigma"]                                                                      # (3,) per state
     off = P["beta"][None, None, :] * u[None, :, None] + sg[None, None, :] * z[:, None, None]   # C, n, 3
     if kind == "ord":
         eta = P["alpha"][None, None, :] + off
@@ -150,7 +152,10 @@ def video_loglik(kind, P, z, logw, o, u, s, vi, nv):
 
 def _make(kind, raw):
     """Constrained parameters from the raw optimisation variables."""
-    P = {"beta": raw["beta"], "sigma": F.softplus(raw["rsigma"])}
+    sg = F.softplus(raw["rsigma"])
+    if float(raw["sep"]) == 0.0:                 # one scale for the two states of a hateful video
+        sg = torch.stack([sg[0], sg[1], sg[1]])
+    P = {"beta": raw["beta"], "sigma": sg}
     if kind == "ord":
         P["tau"] = _tau(raw["t0"], raw["dt"])
         P["alpha"] = torch.cat([torch.zeros(1, dtype=torch.float64), raw["alpha12"]])
@@ -160,7 +165,8 @@ def _make(kind, raw):
 
 
 def _init_raw(kind):
-    raw = {"beta": torch.zeros(3, dtype=torch.float64), "rsigma": torch.full((2,), 0.5, dtype=torch.float64)}
+    raw = {"beta": torch.zeros(3, dtype=torch.float64), "rsigma": torch.full((3,), 0.5, dtype=torch.float64),
+           "sep": torch.tensor(0.0, dtype=torch.float64)}
     if kind == "ord":
         raw["t0"] = torch.tensor(-1.5, dtype=torch.float64)
         raw["dt"] = torch.zeros(L - 2, dtype=torch.float64)
@@ -199,8 +205,8 @@ def _ridge(kind, raw):
 
 S1 = {"ord": [("t0", None), ("dt", None), ("beta", [0]), ("rsigma", [0])],
       "tilt": [("theta", [0]), ("beta", [0]), ("rsigma", [0])]}
-S2 = {"ord": [("alpha12", None), ("beta", [1, 2]), ("rsigma", [1])],
-      "tilt": [("theta", [1, 2]), ("beta", [1, 2]), ("rsigma", [1])]}
+S2 = {"ord": [("alpha12", None), ("beta", [1, 2]), ("rsigma", [1, 2])],
+      "tilt": [("theta", [1, 2]), ("beta", [1, 2]), ("rsigma", [1, 2])]}
 
 
 def fit_stage1(kind, C, neg_videos, raw=None):
@@ -216,7 +222,7 @@ def fit_stage1(kind, C, neg_videos, raw=None):
                                                          "n_answers": int(len(o))}
 
 
-def fit_stage2_lab(kind, C, raw, pos_videos, tie_beta1=False):
+def fit_stage2_lab(kind, C, raw, pos_videos, tie_beta1=False, sep=False):
     """State-1 and state-2 parameters and sigma_1 from hateful validation videos whose node states come from the
     per-second labels. tie_beta1: the state-1 length slope is the state-0 slope (no own length dependence)."""
     z, logw = (torch.as_tensor(x) for x in gh(FIT_C if C > 1 else 1))
@@ -224,7 +230,8 @@ def fit_stage2_lab(kind, C, raw, pos_videos, tie_beta1=False):
     assert int(s.min()) >= 1
     raw = {k: v.clone() for k, v in raw.items()}
     raw["beta"][1:] = raw["beta"][0]
-    raw["rsigma"][1] = raw["rsigma"][0]
+    raw["rsigma"][1:] = raw["rsigma"][0]
+    raw["sep"] = torch.tensor(1.0 if sep else 0.0, dtype=torch.float64)
     if kind == "tilt":
         raw["theta"][1:] = raw["theta"][0]
     names = [x for x in S2[kind] if not (C == 1 and x[0] == "rsigma")]
@@ -300,7 +307,7 @@ def evidence(kind, P, z, logw, chunks, chain_d, abc):
     return tot
 
 
-def fit_free(kind, C, raw, chunks, chain, w0, fit_rows, fit_abc, tie_beta1=False, max_iter=200):
+def fit_free(kind, C, raw, chunks, chain, w0, fit_rows, fit_abc, tie_beta1=False, sep=False, max_iter=200):
     """Label-free fits on the validation videos' cached answers under the checkpoint's frozen prior (chunks_for), by
     maximum marginal likelihood:
       fit_rows: the stage-2 parameters (state-1 / state-2 rows and sigma_1), started from the neutral values: state-1
@@ -315,7 +322,8 @@ def fit_free(kind, C, raw, chunks, chain, w0, fit_rows, fit_abc, tie_beta1=False
     names = []
     if fit_rows:
         raw["beta"][1:] = raw["beta"][0]
-        raw["rsigma"][1] = raw["rsigma"][0]
+        raw["rsigma"][1:] = raw["rsigma"][0]
+        raw["sep"] = torch.tensor(1.0 if sep else 0.0, dtype=torch.float64)
         if kind == "ord":
             raw["alpha12"] = torch.tensor([0.0, 1.5], dtype=torch.float64)
         else:

@@ -119,7 +119,7 @@ def main():
 
     def PB():
         return {"tau": am3._tau(v["t0"], v["dt"]), "beta": torch.stack([v["b0"]] * 3),
-                "sigma": torch.stack([F.softplus(v["rs"])] * 2)}
+                "sigma": torch.stack([F.softplus(v["rs"])] * 3)}
     am3._lbfgs(list(v.values()), lambda: -loglik(PB(), v["ae"], FreeChain(v["l01"], v["l10"]), z, logw, sets["train"])[0],
                max_iter=150)
     with torch.no_grad():

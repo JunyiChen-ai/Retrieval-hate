@@ -66,8 +66,8 @@ def ck_heldout(cp, am, split):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--corpus", choices=C.CORPORA, required=True)
-    ap.add_argument("--specs", nargs="+", default=["ord1L", "ord9L", "ord15L", "ord41L", "tilt1L", "tilt9L", "ord9Lt"])
-    ap.add_argument("--free", nargs="*", default=["ord9U", "ord9Lw", "ord9Uw"])
+    ap.add_argument("--specs", nargs="+", default=["ord1L", "ord9L", "ord9Ls", "ord41L", "tilt9L", "tilt9Ls", "ord9Lt"])
+    ap.add_argument("--free", nargs="*", default=["ord9U", "ord9Us"])
     ap.add_argument("--seed", type=int, default=234)
     ap.add_argument("--tag", default="fit")
     a = ap.parse_args()

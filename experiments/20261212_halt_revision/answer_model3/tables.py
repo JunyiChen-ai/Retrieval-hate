@@ -56,6 +56,8 @@ def screen(a):
                       "| variant | " + " | ".join(f"K={k}" for k in KS) + " | calls K=8 |", "|---|" + "---|" * (len(KS) + 1)]
             for v in variants:
                 cs = [cell(data[v], a.split, k) for k in KS]
+                if all(c is None for c in cs):
+                    continue
                 c8 = "-" if cs[1] is None else f"{cs[1].mean(0)[3]:.2f}"
                 lines.append(f"| `{v}` | " + " | ".join(fmt(c) for c in cs) + f" | {c8} |")
             models = sorted({v.split(".")[0] + (".k" if v.endswith(".k") else "") for v in variants})
@@ -77,7 +79,8 @@ def screen(a):
                             continue
                         d = (x - y)[:, :3]
                         row.append(" / ".join(f"{d[:, i].mean():+.1f} ({int((d[:, i] > 0).sum())})" for i in range(3)))
-                    lines.append(f"| `{mdl}` | {nm} | " + " | ".join(row) + " |")
+                    if any(x != "-" for x in row):
+                        lines.append(f"| `{mdl}` | {nm} | " + " | ".join(row) + " |")
     out = C.OUT / f"{a.out}.md"
     out.write_text("\n".join(lines) + "\n")
     print("\n".join(lines))
