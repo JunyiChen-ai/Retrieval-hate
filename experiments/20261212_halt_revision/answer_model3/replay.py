@@ -37,8 +37,10 @@ def batches(cp, vids):
     return [order[i:i + 64] for i in range(0, len(order), 64)]
 
 
-def run(cp, loaded, model, vids, max_calls, order, allowed=None, ll_weight=None, plan="wave", hook=None):
-    cfg, _, _, chain, w, pri = loaded
+def run(cp, loaded, mw, vids, max_calls, order, allowed=None, ll_weight=None, plan="wave", hook=None):
+    """mw = (answer model, prior weights (a, b, c)) of fits.build."""
+    cfg, _, _, chain, _, pri = loaded
+    model, w = mw
     runs = {}
     for vb in batches(cp, vids):
         runs.update(MP.run_batch(cp.store, vb, model, chain, cp.answers, max_calls, pri, prior_weight=w, order=order,
@@ -77,7 +79,7 @@ def check(cp, trial):
     cfg, model, am, chain, w, pri = loaded
     vids = cp.vids["test"]
     t0 = time.time()
-    mine = run(cp, loaded, am3.Single(am, cfg["categories"]), vids, 16, "frame_eig_chain")
+    mine = run(cp, loaded, (am3.Single(am, cfg["categories"]), w), vids, 16, "frame_eig_chain")
     t1 = time.time()
     ref = {}
     for vb in batches(cp, vids):
@@ -146,8 +148,8 @@ def main():
             model = models[spec]
             res = {"trial": str(trial.relative_to(C.ROOT)), "seed": seed, "corpus": a.corpus, "variant": var,
                    "host": socket.gethostname(), "created": datetime.now().astimezone().isoformat(),
-                   "prior_weight_abc": list(loaded[4]), "max_budget": a.max_budget,
-                   "model": None if spec == "ck" else model.to_json(), "splits": {}}
+                   "prior_weight_saved": list(loaded[4]), "prior_weight_used": list(model[1]),
+                   "max_budget": a.max_budget, "model": None if spec == "ck" else model[0].to_json(), "splits": {}}
             arrays = {}
             for sp in a.splits:
                 mets, arrs = run_variant(cp, loaded, model, pol, kish, sp, max_b)

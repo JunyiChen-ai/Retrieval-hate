@@ -101,7 +101,8 @@ def main():
         loaded = cp.load(trial)
         chain = loaded[3]
         for spec in todo:
-            model = fits.build(cp, spec, loaded)
+            mw = fits.build(cp, spec, loaded)
+            model = mw[0]
             rec = []
 
             def hook(x):
@@ -119,7 +120,7 @@ def main():
                 rec.append((x.step, x.T, len(e), sp(g_ll), sp(g_auc), float(g_ll[x.j]), float(g_ll.mean()),
                             float(g_ll.max()), float(g_auc[x.j]) if has_auc else np.nan,
                             float(g_auc.mean()) if has_auc else np.nan, float(g_auc.max()) if has_auc else np.nan))
-            RP.run(cp, loaded, model, vids, 8, "frame_eig_chain", hook=hook)
+            RP.run(cp, loaded, mw, vids, 8, "frame_eig_chain", hook=hook)
             R = np.asarray(rec, dtype=np.float64)
             cols = ("step", "T", "n_cand", "spearman_ll", "spearman_auc", "ll_chosen", "ll_mean", "ll_best",
                     "auc_chosen", "auc_mean", "auc_best")

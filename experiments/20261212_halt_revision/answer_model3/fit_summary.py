@@ -17,6 +17,8 @@ for c in (sys.argv[1:] or C.CORPORA):
              f"val neg {hv['neg']['ll_per_answer']:.3f} pos {hv['pos']['ll_per_answer']:.3f}")
         if "P" in m:
             P, lt = m["P"], m["levels_test"]
+            if "abc" in m:
+                s += " | abc " + " ".join(f"{x:.3f}" for x in m["abc"])
             s += " | " + " ".join(f"{a}={P[a]}" for a in ("alpha", "beta", "sigma") if a in P)
             s += " | level emp/model " + " ".join(f"{lt[x]['mean_level']:.2f}/{lt[x]['model_mean_level']:.2f}"
                                                  for x in ("state0", "state1", "state2"))

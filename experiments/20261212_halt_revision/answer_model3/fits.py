@@ -3,7 +3,8 @@ not depend on the checkpoint.
 
 Model spec  <kind><C><mode>[t]:  kind ord | tilt;  C = number of classes (1 = no shared component);
 mode L = stage 2 from validation per-second labels, U = label-free stage 2 (marginal likelihood of the validation
-answers under the checkpoint's prior; per checkpoint);  t = state-1 length slope tied to the state-0 slope.
+answers under the checkpoint's prior; per checkpoint);  t = state-1 length slope tied to the state-0 slope;
+trailing w = prior weights (a, b, c) re-estimated label-free under the model (fits.build).
 "ck" = the checkpoint's own two-state table (current HALT)."""
 from __future__ import annotations
 
@@ -66,21 +67,37 @@ def labelled(cp, kind, Cn, tie=False):
     return am3.finish(kind, Cn, raw2, cp, info), raw2
 
 
-def free(cp, kind, Cn, loaded, tie=False, init=None):
+def free(cp, kind, Cn, loaded, raw, info, fit_rows, fit_abc, tie=False):
     cfg, model, am, chain, w, pri = loaded
-    raw, i1 = stage1(cp, kind, Cn)
-    chunks = am3.chunks_for(cp, cp.vids["val"], pri, w)
-    raw2, i2 = am3.fit_stage2_free(kind, Cn, raw, chunks, chain, init=init, tie_beta1=tie)
-    return am3.finish(kind, Cn, raw2, cp, {**i1, **i2, "stage2": "label-free, validation answers"}), raw2
+    chunks = am3.chunks_for(cp, cp.vids["val"], pri)
+    raw2, abc, i2 = am3.fit_free(kind, Cn, raw, chunks, chain, w, fit_rows, fit_abc, tie_beta1=tie)
+    info = {**info, **i2}
+    if fit_rows:
+        info["stage2"] = "label-free, validation answers"
+    return am3.finish(kind, Cn, raw2, cp, info), abc
 
 
 def build(cp, spec, loaded):
+    """-> (answer model, prior weights (a, b, c)). Suffix w: the prior weights are re-estimated label-free under the
+    model (together with the stage-2 rows in mode U); without it the checkpoint's saved weights are used.
+    "ck" = the checkpoint's table and weights (current HALT)."""
     if spec == "ck":
-        return am3.Single(loaded[2], loaded[0]["categories"])
-    kind, Cn, mode, tie = parse(spec)
+        return am3.Single(loaded[2], loaded[0]["categories"]), loaded[4]
+    if spec == "ckw":                            # checkpoint table, (a, b, c) re-estimated jointly (prior_weight.fit)
+        from qtl import prior_weight as pweight
+        cfg, model, am, chain, w, pri = loaded
+        pw = pweight.fit({v: pri[v] for v in cp.vids["val"]}, cp.store, cp.vids["val"], am, chain, cp.answers, "cpu",
+                         mode="joint")
+        return am3.Single(am, cfg["categories"]), pweight.as_tuple(pw)
+    refit = spec.endswith("w")
+    kind, Cn, mode, tie = parse(spec[:-1] if refit else spec)
     if mode == "L":
-        return labelled(cp, kind, Cn, tie)[0]
-    return free(cp, kind, Cn, loaded, tie)[0]
+        m, raw = labelled(cp, kind, Cn, tie)
+        if not refit:
+            return m, loaded[4]
+        return free(cp, kind, Cn, loaded, raw, m.info, False, True, tie)
+    raw, i1 = stage1(cp, kind, Cn)
+    return free(cp, kind, Cn, loaded, raw, i1, True, refit, tie)
 
 
 def heldout(cp, model, split):

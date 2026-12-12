@@ -244,11 +244,13 @@ def finish(kind, C, raw, cp, info):
     return AM3(kind, P, C, cp.len_mu, cp.len_sd, info)
 
 
-# ------------------------------------------------------------------ label-free stage 2 (per checkpoint)
-def chunks_for(cp, vids, pri, w, device="cpu", chunk=64):
-    """Per chunk of videos (sorted by length): forest, weighted prior S, G, PHI, and the answered nodes' global ids,
-    levels and standardised log lengths."""
-    a_, b_, c_ = (1.0, 0.0, 1.0) if w is None else w
+# ------------------------------------------------------------------ label-free fits (per checkpoint)
+C_GRID = (0.0, 0.003, 0.01, 0.03, 0.1, 0.2, 0.3, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0)      # as prior_weight.C_GRID
+
+
+def chunks_for(cp, vids, pri, chunk=64):
+    """Per chunk of videos (sorted by length): forest, the prior network's outputs S, G, PHI (unweighted), and the
+    answered nodes' global ids, levels and standardised log lengths."""
     vids = sorted(vids, key=lambda v: cp.store.T[v])
     out = []
     for i in range(0, len(vids), chunk):
@@ -261,12 +263,12 @@ def chunks_for(cp, vids, pri, w, device="cpu", chunk=64):
         nid, lev, uu = [], [], []
         for b, v in enumerate(vs):
             s, g, phi = pri[v]
-            S[b, :len(s)] = torch.as_tensor(s, dtype=torch.float64) * c_
-            G[b] = a_ * float(g) + b_
+            S[b, :len(s)] = torch.as_tensor(s, dtype=torch.float64)
+            G[b] = float(g)
             if phi is not None:
                 if PHI is None:
                     PHI = torch.zeros(fo.N, dtype=torch.float64)
-                PHI[int(fo.offs[b]):int(fo.offs[b]) + len(phi)] = torch.as_tensor(phi, dtype=torch.float64) * c_
+                PHI[int(fo.offs[b]):int(fo.offs[b]) + len(phi)] = torch.as_tensor(phi, dtype=torch.float64)
             ids, ans, lens = qdata.observed(cp.answers[v], Ts[b])
             keep = lens >= qtree.F_FRAMES
             nid.append(ids[keep] + int(fo.offs[b])); lev.append(ans[keep, 0]); uu.append(cp.u(lens[keep]))
@@ -275,18 +277,22 @@ def chunks_for(cp, vids, pri, w, device="cpu", chunk=64):
     return out
 
 
-def evidence(kind, P, z, logw, chunks, chain_d):
-    """Sum over videos of log P(all cached answers | x) under the frozen prior; label-free."""
+def evidence(kind, P, z, logw, chunks, chain_d, abc):
+    """Sum over videos of log P(all cached answers | x) under the frozen prior with the weights abc = (a, b, c):
+    P(G = 1 | x) = sigmoid(a g + b), per-second logits c s, node potentials c phi (prior_weight.py). Label-free."""
+    a_, b_, c_ = abc
     tot = 0.0
     for c in chunks:
         lp = rows(kind, P, c["u"], z)                                     # C, n, 3, L
         ll = lp.gather(3, c["o"][None, :, None, None].expand(lp.shape[0], -1, 3, 1)).squeeze(-1)   # C, n, 3
         zero = torch.zeros(c["fo"].N, 3, dtype=torch.float64)
-        w1n, w0n = ctree.up(c["fo"], c["S"], c["G"], zero, chain_d, phi=c["PHI"])
+        S, G = c_ * c["S"], a_ * c["G"] + b_
+        phi = None if c["PHI"] is None else c_ * c["PHI"]
+        w1n, w0n = ctree.up(c["fo"], S, G, zero, chain_d, phi=phi)
         w1, w0 = [], []
         for k in range(len(z)):
             A3 = zero.index_put((c["nid"],), ll[k])
-            a1, a0 = ctree.up(c["fo"], c["S"], c["G"], A3, chain_d, phi=c["PHI"])
+            a1, a0 = ctree.up(c["fo"], S, G, A3, chain_d, phi=phi)
             w1.append(a1); w0.append(a0)
         l1 = torch.logsumexp(torch.stack(w1) + logw[:, None], 0)
         l0 = torch.logsumexp(torch.stack(w0) + logw[:, None], 0)
@@ -294,14 +300,20 @@ def evidence(kind, P, z, logw, chunks, chain_d):
     return tot
 
 
-def fit_stage2_free(kind, C, raw, chunks, chain, init=None, tie_beta1=False, max_iter=200):
-    """Label-free stage 2: state-1 / state-2 parameters and sigma_1 by the marginal likelihood of the validation
-    answers under the checkpoint's prior (chunks_for). init: raw values to start from (default: state-1 row = state-0
-    row, state 2 shifted up by 1.5 on the latent scale (ord) / tilted by 3 (tilt), slopes and sigma as state 0)."""
+def fit_free(kind, C, raw, chunks, chain, w0, fit_rows, fit_abc, tie_beta1=False, max_iter=200):
+    """Label-free fits on the validation videos' cached answers under the checkpoint's frozen prior (chunks_for), by
+    maximum marginal likelihood:
+      fit_rows: the stage-2 parameters (state-1 / state-2 rows and sigma_1), started from the neutral values: state-1
+                row = state-0 row, state 2 shifted up by 1.5 on the latent scale (ord) / tilted by 3 (tilt), slopes
+                and sigma as state 0; else `raw` is used as given (labelled stage 2).
+      fit_abc:  the prior weights (a, b, c) (prior_weight.py), started from a = 1, b = 0 and the best c of C_GRID;
+                else the checkpoint's saved weights w0.
+    Returns raw, (a, b, c), info."""
     z, logw = (torch.as_tensor(x) for x in gh(C))
     chain_d = ctree._DoubleChain(chain)
     raw = {k: v.clone() for k, v in raw.items()}
-    if init is None:
+    names = []
+    if fit_rows:
         raw["beta"][1:] = raw["beta"][0]
         raw["rsigma"][1] = raw["rsigma"][0]
         if kind == "ord":
@@ -309,17 +321,29 @@ def fit_stage2_free(kind, C, raw, chunks, chain, init=None, tie_beta1=False, max
         else:
             raw["theta"][1] = raw["theta"][0]
             raw["theta"][2] = raw["theta"][0] + 3.0 * torch.as_tensor(CL)
-    else:
-        for k in ("beta", "rsigma") + (("alpha12",) if kind == "ord" else ("theta",)):
-            raw[k] = init[k].clone()
-    names = [x for x in S2[kind] if not (C == 1 and x[0] == "rsigma")]
-    if tie_beta1:
-        names = [(n_, ([2] if n_ == "beta" else i_)) for n_, i_ in names]
+        names = [x for x in S2[kind] if not (C == 1 and x[0] == "rsigma")]
+        if tie_beta1:
+            names = [(n_, ([2] if n_ == "beta" else i_)) for n_, i_ in names]
     leaves, build = _free(raw, names)
+    abc = torch.tensor([float(x) for x in (w0 if w0 is not None else (1.0, 0.0, 1.0))], dtype=torch.float64)
     nv = sum(c["fo"].B for c in chunks)
+    info = {"n_videos": nv, "fit_rows": bool(fit_rows), "fit_abc": bool(fit_abc), "saved_abc": abc.tolist()}
     with torch.no_grad():
-        before = -float(evidence(kind, _make(kind, build()), z, logw, chunks, chain_d)) / nv
-    nll = _lbfgs(leaves, lambda: -evidence(kind, _make(kind, build()), z, logw, chunks, chain_d)
-                 + _ridge(kind, build()), max_iter=max_iter)
-    return {k: v.detach() for k, v in build().items()}, {"free_nll_per_video_before": before,
-                                                         "free_nll_per_video_after": nll / nv, "n_videos": nv}
+        info["free_nll_per_video_before"] = -float(evidence(kind, _make(kind, build()), z, logw, chunks, chain_d, abc)) / nv
+    if fit_abc:
+        with torch.no_grad():
+            P0 = _make(kind, build())
+            vals = [-float(evidence(kind, P0, z, logw, chunks, chain_d,
+                                    torch.tensor([1.0, 0.0, g], dtype=torch.float64))) for g in C_GRID]
+        vals = [v if np.isfinite(v) else float("inf") for v in vals]
+        c0 = min(zip(vals, [abs(g - 1.0) for g in C_GRID], C_GRID))[2]
+        abc = torch.tensor([1.0, 0.0, c0], dtype=torch.float64, requires_grad=True)
+        info["c_start"] = c0
+        leaves = leaves + [abc]
+    if leaves:
+        nll = _lbfgs(leaves, lambda: -evidence(kind, _make(kind, build()), z, logw, chunks, chain_d, abc)
+                     + (_ridge(kind, build()) if fit_rows else 0.0), max_iter=max_iter)
+        info["free_nll_per_video_after"] = nll / nv
+    abc = abc.detach()
+    info["abc"] = abc.tolist()
+    return {k: v.detach() for k, v in build().items()}, tuple(float(x) for x in abc), info

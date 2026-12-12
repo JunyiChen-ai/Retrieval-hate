@@ -67,7 +67,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--corpus", choices=C.CORPORA, required=True)
     ap.add_argument("--specs", nargs="+", default=["ord1L", "ord9L", "ord15L", "ord41L", "tilt1L", "tilt9L", "ord9Lt"])
-    ap.add_argument("--free", nargs="*", default=["ord9U", "ord1U"])
+    ap.add_argument("--free", nargs="*", default=["ord9U", "ord9Lw", "ord9Uw"])
     ap.add_argument("--seed", type=int, default=234)
     ap.add_argument("--tag", default="fit")
     a = ap.parse_args()
@@ -87,8 +87,8 @@ def main():
     res["models"]["ck"] = {"heldout_test": ck_heldout(cp, loaded[2], "test"), "heldout_val": ck_heldout(cp, loaded[2], "val")}
     print("ck", json.dumps(res["models"]["ck"]), flush=True)
     for spec in a.specs + a.free:
-        m = fits.build(cp, spec, loaded)
-        r = {"P": {k: np.round(v, 4).tolist() for k, v in m.P.items()}, "info": m.info,
+        m, abc = fits.build(cp, spec, loaded)
+        r = {"abc": list(abc), "P": {k: np.round(v, 4).tolist() for k, v in m.P.items()}, "info": m.info,
              "heldout_test": fits.heldout(cp, m, "test"), "heldout_val": fits.heldout(cp, m, "val"),
              "levels_test": level_means(cp, m, "test"), "levels_val": level_means(cp, m, "val")}
         res["models"][spec] = r
