@@ -70,6 +70,8 @@ def main():
                    + plan["videos"][v]["feature_read_ms"] / 1e3 + r["total_s"] for v, r in hv["videos"].items()]
             d["total_with_policy_s"] = {"mean": float(np.mean(tot)), "median": float(np.median(tot))}
             d["peak_mem_gib"] = hv["peak_mem_gib"]
+            d["proc_ms_per_frame"] = 1e3 * sum(r["proc_s"] for r in vr) / (4 * sum(r["n_calls"] for r in vr))
+            d["total_no_proc_s"] = float(np.mean([t - r["proc_s"] for t, r in zip(tot, hv["videos"].values())]))
             h["vlm"][mn] = d
         S["halt"][cn] = h
         d = h["vlm"].get("Qwen2.5-VL-7B")
@@ -110,6 +112,8 @@ def main():
                     e["frames"] = float(np.mean([x["n_frames"] for x in vr]))
                     e["peak_mem_gib"] = r["peak_mem_gib"]
                     e["load_avg"] = [r["load_avg_start"][0], r["load_avg_end"][0]]
+                    e["no_proc_s"] = float(np.mean([x["total_s"] - x["proc_s"] for x in vr]))
+                    e["proc_ms_per_frame"] = 1e3 * sum(x["proc_s"] for x in vr) / sum(x["n_frames"] for x in vr)
                     if z1 is not None and B > 1:
                         e["max_abs_logodds_diff_vs_b1"] = float(max(
                             np.abs(np.asarray(x["z"]) - np.asarray(z1[v]["z"])).max() for v, x in r["videos"].items()))
@@ -117,6 +121,7 @@ def main():
                 if ok:
                     d["max_feasible_batch"] = max(ok)
                     d["fastest_batch"] = min(ok, key=lambda B: d["batches"][B]["total_s"]["mean"])
+                    d["fastest_batch_no_proc"] = min(ok, key=lambda B: d["batches"][B]["no_proc_s"])
                 S["dense"].setdefault(mn, {}).setdefault(cn, {})[w] = d
     L += ["", "## Table 2. Calls vs sequential latency vs batched latency, mean per video", "",
           "Sequential = one call at a time (batch 1). Batched = a video's windows in chunks of B. \"largest B\" = the largest "
@@ -152,6 +157,38 @@ def main():
                     Bf, ef["total_s"]["mean"], em["peak_mem_gib"],
                     "%.2fx" % (b1["total_s"]["mean"] / ref) if (b1 and ref) else "-",
                     "%.2fx" % (ef["total_s"]["mean"] / ref) if ref else "-"))
+    # the CPU-side processor time (chat template, image processor, tokeniser) varied up to 20x between settings with
+    # the node's CPU load from other processes; Table 2b leaves it out on both sides
+    L += ["", "## Table 2b. The same comparison without the CPU-side processor time, mean s per video", "",
+          "Processor time (chat template, image resize / normalise, tokeniser; CPU) is left out for HALT and for dense: it "
+          "changed by up to 20x between settings with the CPU load of other processes on the node (column \"processor ms / "
+          "frame\"; about 1.5-2 ms / frame when undisturbed). What stays: frame read, GPU forward + read-out, and for HALT the "
+          "feature read, backbone, inside-outside and question selection.", "",
+          "| corpus | method | VLM | calls / video | sequential (s) | fastest batched: B, s | sequential vs HALT | fastest "
+          "batched vs HALT | processor ms / frame at B = 1 |", "|---|---|---|---|---|---|---|---|---|"]
+    for ck, cn in CORPORA:
+        h = S["halt"].get(cn)
+        ref = None
+        if h:
+            for mn in ("Qwen2.5-VL-7B", "Qwen3-VL-8B"):
+                d = h["vlm"].get(mn)
+                if d:
+                    t = d["total_no_proc_s"]
+                    ref = t if mn == "Qwen2.5-VL-7B" else ref
+                    L.append("| %s | HALT, K = 8%s | %s | %.2f | %.2f | not batchable | %s | - | %.1f |" % (
+                        cn, "" if mn == "Qwen2.5-VL-7B" else " (timing only)", mn, d["calls"], t,
+                        "1.00x" if mn == "Qwen2.5-VL-7B" else "%.2fx" % (t / ref) if ref else "-", d["proc_ms_per_frame"]))
+        for mk, mn in MODELS:
+            for w in WINDOWS:
+                d = S["dense"].get(mn, {}).get(cn, {}).get(w)
+                if not d or not d["batches"] or 1 not in d["batches"]:
+                    continue
+                b1, Bf = d["batches"][1], d["fastest_batch_no_proc"]
+                ef = d["batches"][Bf]
+                L.append("| %s | dense %d s | %s | %.1f | %.2f | %d, %.2f | %s | %s | %.1f |" % (
+                    cn, w, mn, b1["calls"], b1["no_proc_s"], Bf, ef["no_proc_s"],
+                    "%.2fx" % (b1["no_proc_s"] / ref) if ref else "-", "%.2fx" % (ef["no_proc_s"] / ref) if ref else "-",
+                    b1["proc_ms_per_frame"]))
     L += ["", "## Table 3. Dense prompting, components at batch 1 and per batch size (mean s / video)", "",
           "| corpus | VLM | window (s) | B | calls / video | frames / video | frame read / processor / forward (s) | total (s) "
           "| peak GPU memory (GiB) | max abs log-odds difference vs B = 1 |", "|---|---|---|---|---|---|---|---|---|---|"]
