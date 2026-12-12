@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # [E2 part 2] HALT's tree answers with the frozen VLM replaced by Qwen/Qwen3-VL-8B-Instruct (README.md section 2):
 # experiments/20260925_query_paradigm/extract_tree_soft.py --model Qwen/Qwen3-VL-8B-Instruct --out-tag q3vl8b
-# --backend hf --factor 32, every queryable node of manifest_words.jsonl, test, val and train.
+# --backend hf --factor 32 --digits 12, every queryable node of manifest_words.jsonl, test, val and train.
 # Arguments = corpora, one after the other. Per corpus: when its output file does not exist yet, the documented
 # --limit check first (2 videos; the script prints the first-token top-20 of the first calls and stops the job when
 # Yes / No are not what the model answers with), then the full run (resumes: videos in the file are skipped).
@@ -28,7 +28,7 @@ echo "host $(hostname) | job ${SLURM_JOB_ID:-none} | $(date -Iseconds) | corpora
 nvidia-smi --query-gpu=name,memory.total,memory.used --format=csv,noheader
 run() { "$P" -u experiments/20260925_query_paradigm/extract_tree_soft.py --corpus "$1" --splits test,val,train \
           --view both --prompt p1 --model Qwen/Qwen3-VL-8B-Instruct --out-tag q3vl8b --backend hf --factor 32 \
-          --hf-batch 32 --videos-per-batch 8 "${@:2}"; }
+          --hf-batch 32 --videos-per-batch 8 --digits 12 "${@:2}"; }
 for c in "$@"; do
   f=data/vlm_tree/${DIR[$c]}/soft_both_q3vl8b_p1.jsonl
   if [ ! -s "$f" ]; then

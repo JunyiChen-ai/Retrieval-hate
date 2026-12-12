@@ -28,6 +28,7 @@ vLLM does not support, e.g. Qwen3-VL): same system / user text, same 4 frames gi
 here to at most 360*420 pixels on the model's own patch grid (--factor, 32 for Qwen3-VL) and not resized again;
 the frame times given to a processor that writes timestamps (Qwen3-VL) are the seconds from the start of the part.
 With --limit the first-token top-k of the first calls is printed, to check that the Yes / No tokens are read.
+--digits 12 keeps 12 decimals of p_yes (default 6, the Qwen2.5 cache): see the argument's help.
 """
 from __future__ import annotations
 
@@ -324,6 +325,10 @@ def main():
     ap.add_argument("--backend", default="vllm", choices=("vllm", "hf"))
     ap.add_argument("--factor", type=int, default=28, help="patch grid of the frame resize (28 Qwen2.5-VL, 32 Qwen3-VL)")
     ap.add_argument("--hf-batch", type=int, default=32, help="--backend hf: calls per forward pass")
+    ap.add_argument("--digits", type=int, default=6,
+                    help="p1: decimals kept of p_yes and the two masses. 6 = the Qwen2.5 cache; a model that puts "
+                         "less than 1e-6 on the other answer for more than 1/8 of the nodes (Qwen3-VL) needs more, "
+                         "or its lowest quantile levels collapse into ties at exactly 0 / 1")
     a = ap.parse_args()
     assert a.out_tag or a.model == ap.get_default("model"), "a non-default model needs --out-tag"
     assert a.backend == "vllm" or a.prompt in ("p1", "p3"), "--backend hf reads one token (p1 / p3)"
@@ -423,7 +428,8 @@ def main():
                 if a.prompt == "p1":
                     top = out0.logprobs[0] if out0.logprobs else {}
                     my, mn = yes_no_mass(top)
-                    ans = None if my + mn <= 0 else [round(my / (my + mn), 6), round(my, 6), round(mn, 6)]
+                    ans = None if my + mn <= 0 else [round(my / (my + mn), a.digits), round(my, a.digits),
+                                                     round(mn, a.digits)]
                 elif a.prompt == "p3":       # [p_no, p_some, p_all, mass_no, mass_some, mass_all]
                     top = out0.logprobs[0] if out0.logprobs else {}
                     m3 = extent_mass(top)
