@@ -100,6 +100,8 @@ def select(a):
     for corpus in C.CORPORA:
         ts = A.trial_sets(corpus)
         for p in policies_of("val", corpus):
+            if p.startswith("orc_"):
+                continue
             vs = [values("val", corpus, p, ts[prot], 8)[0] for prot in ("O", "V")]
             if any(v is None for v in vs):
                 continue
@@ -167,6 +169,7 @@ def terciles(a):
                 rows = []
                 for s in C.SEEDS:
                     z = np.load(V.OUT / "test" / corpus / f"{A.trial_name(ts[s])}__{stem(p)}.npz")
+                    assert len(z[f"s{a.K}"]) == ln.sum()
                     sc = np.split(z[f"s{a.K}"].astype(np.float64) / 1e6, np.cumsum(ln)[:-1])
                     idx = [i for i in sub if pos[i]] if hate_only else list(sub)
                     m = C.hc.frame_metrics({vids[i]: sc[i] for i in idx}, {vids[i]: gt["test"][vids[i]] for i in idx},
