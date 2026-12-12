@@ -225,7 +225,27 @@ def _oracle_ll_wave(ctx, K):
     return _oracle(ctx, "ll", "wave")
 
 
-def state_design(x, ctx):
+EMP_EDGES = np.asarray([8, 16, 32, 64])
+
+
+def empirical_tables(ctx):
+    """(length bucket, true state, answer level) relative frequencies of the cached TEST answers given the node's
+    true state from the labels (0: non-hateful video, 1: hateful video and hate-free node, 2: node with hate);
+    add-one smoothing. Diagnosis only."""
+    cp = ctx.cp
+    O = qtree.N_LEV
+    cnt = np.ones((len(EMP_EDGES) + 1, 3, O))
+    for v in cp.vids:
+        cy = np.concatenate([[0.0], np.cumsum(_gt(ctx, v))])
+        for (a, b), o in cp.answers[v].items():
+            if o is None or b - a < qtree.F_FRAMES or b > cp.store.T[v]:
+                continue
+            st = 0 if cp.labels[v] != 1 else (2 if cy[b] - cy[a] > 0 else 1)
+            cnt[int(np.searchsorted(EMP_EDGES, b - a, side="right")), st, int(np.asarray(o)[0])] += 1
+    return cnt / cnt.sum(-1, keepdims=True)
+
+
+def state_design(x, ctx, emp=None):
     """Clairvoyant design value of each candidate: expected label log-likelihood after its answer, the answer drawn
     from the answer model under the node's TRUE state (labels known, answers not), with HALT's closed-form update
     (inside exact, outside through P(G = 1))."""
@@ -242,6 +262,8 @@ def state_design(x, ctx):
     pos_video = ctx.cp.labels[x.vid] == 1
     state = np.where((cy[b] - cy[a]) > 0, 2, 1) if pos_video else np.zeros(len(nodes), dtype=np.int64)
     Pt = po[np.arange(len(nodes)), state]                              # (n, O) answer distribution under the truth
+    if emp is not None:                          # empirical distribution of the real answers given the true state
+        Pt = emp[np.searchsorted(EMP_EDGES, b - a, side="right"), state]
     val = np.empty(len(nodes))
     for st in range(0, len(nodes), 64):
         ed = min(st + 64, len(nodes))
@@ -266,6 +288,15 @@ def _oracle_state(ctx, K):
 @reg("oracle_state_wave", labels=True)
 def _oracle_state_wave(ctx, K):
     return {"kw": {"plan": "wave", "order": lambda x: state_design(x, ctx)}, "max_calls": 16}
+
+
+@reg("oracle_state_emp", labels=True)
+def _oracle_state_emp(ctx, K):
+    """oracle_state_wave with the answers expected from the empirical test distribution given the true state (three
+    states, by node length) instead of the checkpoint's answer table: what a correct answer model would let a
+    label-knowing designer reach. The posterior still uses the checkpoint's table."""
+    emp = empirical_tables(ctx)
+    return {"kw": {"plan": "wave", "order": lambda x: state_design(x, ctx, emp)}, "max_calls": 16}
 
 
 @reg("halt_probe", labels=True)
