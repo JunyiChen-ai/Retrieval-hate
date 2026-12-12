@@ -84,7 +84,7 @@ scorer is fitted on validation videos as well, so it is not caused by the traini
 
 Runs: CPU only, no Slurm, no GPU, no VLM call, no retraining of the prior network. HateMM and HateClipSeg on uoa-lab3
 (`sc474398`), DeHate on uoa-lab1 (`sc474397`; uoa-lab3 lacks the DeHate seed-3407 checkpoints), single-thread
-processes, at most 9 at a time per machine, 2026-12-13 02:25-06:10 NZDT. Outputs:
+processes, at most 11 at a time per machine, 2026-12-13 02:25-06:10 NZDT. Outputs:
 `runs/20261212_halt_revision/learned_value/` (`test/`, `val/` per-trial JSON; tables `*.md`; logs; rows, models and
 score `.npz` files stay on the run hosts). Tables there carry the host suffix (`_uoa-lab1` = DeHate, `_uoa-lab3` =
 HateMM and HateClipSeg). All numbers below are transcriptions of these files; metrics are `hc.frame_metrics` on scores
@@ -192,9 +192,9 @@ two corpora); none is close to the best candidate of the set (chosen dll 3-19 ag
 ## 4. Steps 3-4: the learned scorer
 
 Validation selection (K = 8, mean of (AP + ROC + W-AUC) / 3 over the O and V checkpoints, averaged over the three
-corpora; `tables_select_*.md`, `tables_screen_val_*.md`): `gb.ref_kish.z.r1` 67.41 (HateMM 75.7 / 90.2 / 76.5,
-HateClipSeg 64.2 / 71.2 / 60.9, DeHate 18.9 / 78.0 / 71.1), `gb.held_vid.z.r1` 67.27, `gb.ref_rank.z.r1` 67.17,
-`ridge.held_vid.z.r1` 67.13, the other eight round-1 variants 65.8-67.1; for reference HALT 67.53, Uniform 67.38,
+corpora; `tables_select_*.md`, `tables_screen_val_*.md`): `gb.ref_kish.z.r1` 67.43 (HateMM 75.7 / 90.2 / 76.5,
+HateClipSeg 64.2 / 71.2 / 60.9, DeHate 18.9 / 78.0 / 71.1), `gb.held_vid.z.r1` 67.27, `gb.ref_rank.z.r1` 67.15,
+`ridge.held_vid.z.r1` 67.13, the other eight round-1 variants 66.2-67.1; for reference HALT 67.53, Uniform 67.38,
 One-shot 66.65. The selected variant is `gb.ref_kish.z.r1`; on validation it is already below HALT.
 
 Test, AP / ROC / W-AUC (all 14 variants, calls, V trials at every K: `tables_screen_test_uoa-lab3.md`,
@@ -242,7 +242,7 @@ AP / ROC / W-AUC (seeds with a positive difference in brackets in the files):
 No other variant passes either: the largest minimum margin over the two baselines at K = 8 on the O trials is
 +1.2 / +0.5 / -1.0 (HateMM, `gb.held_vid.z.r1`), -0.5 / -1.5 / +1.4 (HateClipSeg, `gb.held_all.z.r1`),
 -0.2 / +0.3 / -1.1 (DeHate, `ridge.held_vid.z.r1`). Round 2 (rows along the scorer's own trajectory added; run on
-HateClipSeg and DeHate for `gb.ref_kish.z` and `gb.held_vid.z`) changes K = 8 by -1.2 to +0.5. Because the screen
+HateClipSeg and DeHate for `gb.ref_kish.z` and `gb.held_vid.z`) changes K = 8 by -1.2 to +1.1 on single metrics, with no consistent sign. Because the screen
 failed on every corpus, the all-60-trial replay with own-trial selection and the paired bootstrap were not run, and
 round 2 was not run on HateMM.
 
