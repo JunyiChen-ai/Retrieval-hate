@@ -38,11 +38,12 @@ def run_one(ctx, name, od, tname):
     for K, report in todo:
         spec = make(ctx, K)
         mc = spec.get("max_calls", K)
-        runs = C.run_policy(cp, ctx.loaded, cp.vids, mc, "cpu", per_video=spec.get("per_video"), **spec["kw"])
+        runs = spec["runs"] if "runs" in spec else C.run_policy(
+            cp, ctx.loaded, cp.vids, mc, "cpu", per_video=spec.get("per_video"), **spec["kw"])
         for B in report:
             if B > mc and anytime:
                 continue
-            eb = spec.get("eval_B", B)                               # per-video budgets: evaluate the final scores
+            eb = spec.get("eval_B", B) if not anytime else B                               # per-video budgets: evaluate the final scores
             res["budgets"][str(B)] = A.strip(C.evaluate(cp, runs, cp.vids, eb))
             if "info" in spec:
                 res["budgets"][str(B)]["info"] = spec["info"]

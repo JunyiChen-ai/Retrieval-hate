@@ -37,6 +37,7 @@ class Ctx:
         self.cp, self.loaded, self.seed, self.trial = cp, loaded, seed, trial
         self.r = cpolicy._chain_switch_rate(loaded[3])
         self.rec = []
+        self.cache, self.val = {}, None            # trajectories and the validation split (reallocation policies)
 
 
 def _ent(P):
@@ -291,3 +292,261 @@ def _halt_probe(ctx, K):
 
 PROBE_COLS = ("step", "T", "label", "n_cand", "spearman", "gain_chosen", "gain_best", "gain_mean", "share_helping",
               "dauc_chosen", "dauc_best", "dauc_mean", "abs_dlogit_pG")
+
+
+# ====================================================================== Phase 2 candidates (no labels)
+def _neff(L, r):
+    return 1.0 + (L - 1.0) * r
+
+
+def _util(kind):
+    """Utilities that separate the video-state information I(o; G) from the localisation information given G = 1
+    (loc_sum: expected entropy reduction of r_t = P(y_t = 1 | G = 1, answers) over the node's seconds)."""
+    def f(t, x, r):
+        T, pG = float(x.T), float(x.pG)
+        if kind == "state":                       # video-state information only
+            return t["I_G"]
+        if kind == "loc_sum":                     # localisation only, plain sum over the node's seconds
+            return t["loc_sum"]
+        if kind == "loc_neff":                    # localisation only, chain-effective count
+            return t["loc_sum"] / t["L"] * _neff(t["L"], r)
+        if kind == "sep_sum":                     # state information counted once per second + localisation sum
+            return t["I_G"] * T + pG * t["loc_sum"]
+        if kind == "sep_neff":
+            return t["I_G"] * _neff(T, r) + pG * t["loc_sum"] / t["L"] * _neff(t["L"], r)
+        if kind == "halt_sum":                    # HALT's per-second entropies, plain sum (controls: count_length)
+            return t["in_sum"] + t["out_sum"]
+        raise ValueError(kind)
+    return f
+
+
+def _reg_util(kind, plan):
+    name = f"u_{kind}" + ("" if plan == "wave" else f"_{plan or 'greedy'}")
+
+    @reg(name, anytime=plan != "disjoint")
+    def _f(ctx, K, kind=kind, plan=plan):
+        u = _util(kind)
+        return {"kw": {"plan": plan, "order": lambda x: u(terms(x), x, ctx.r)}}
+
+
+for _k in ("state", "loc_sum", "loc_neff", "sep_sum", "sep_neff", "halt_sum"):
+    _reg_util(_k, "wave")
+for _k in ("loc_sum", "sep_sum", "halt_sum"):
+    _reg_util(_k, "disjoint")
+
+
+@reg("halt_plan", anytime=False)
+def _halt_plan(ctx, K):
+    """Non-myopic, budget-aware: HALT's score with cpolicy's plan="disjoint" (before every call the remaining calls are
+    planned as the pairwise disjoint nodes with the largest total score under the current posterior)."""
+    return {"kw": {"order": "frame_eig_chain", "plan": "disjoint"}}
+
+
+@reg("cover_halt", anytime=False)
+def _cover_halt(ctx, K):
+    """Budget-aware exact cover: the K questions are pairwise disjoint nodes that together cover the video, chosen
+    one at a time by HALT's score with the posterior updated after every answer (cpolicy cover="plain")."""
+    return {"kw": {"order": "frame_eig_chain", "plan": None, "cover": "plain"}}
+
+
+@reg("cover_loc", anytime=False)
+def _cover_loc(ctx, K):
+    u = _util("loc_sum")
+    return {"kw": {"order": lambda x: u(terms(x), x, ctx.r), "plan": None, "cover": "plain"}}
+
+
+@reg("halfcover", anytime=False)
+def _halfcover(ctx, K):
+    """Coverage then refinement: the K / 2 equal windows first (cpolicy first=), then HALT on everything."""
+    first = {v: RC.uniform_nodes(ctx.cp.store.T[v], K // 2, False) for v in ctx.cp.vids}
+    return {"kw": dict(HALT), "per_video": {"first": first}}
+
+
+@reg("switch_prior", anytime=False)
+def _switch_prior(ctx, K):
+    """Per-video schedule from the prior: videos with prior P(G = 1) >= 1/2 get the K equal windows (localisation),
+    the others HALT (video state)."""
+    cp = ctx.cp
+    r0 = C.run_policy(cp, ctx.loaded, cp.vids, 0, "cpu", **HALT)
+    first = {v: (RC.uniform_nodes(cp.store.T[v], K, False) if r0[v]["p_G"][0] >= 0.5 else []) for v in cp.vids}
+    return {"kw": dict(HALT), "per_video": {"first": first},
+            "info": {"share_uniform": float(np.mean([len(f) > 0 for f in first.values()]))}}
+
+
+class SwitchPost:
+    """Per-video schedule from the posterior: HALT for the first n0 calls; then, if P(G = 1 | answers) >= 1/2, the
+    remaining calls go to the equal windows of the deepest uniform level the remaining budget can cover
+    (2^d <= K - n0), chosen among them by HALT's score; otherwise HALT continues."""
+
+    def __init__(self, ctx, K, n0):
+        self.ctx, self.K, self.n0, self.mode = ctx, K, n0, {}
+
+    def __call__(self, x):
+        e = halt_score(x, self.ctx.r)
+        if x.step < self.n0:
+            return e
+        if x.vid not in self.mode:
+            left = self.K - self.n0
+            self.mode[x.vid] = (set(RC.uniform_nodes(x.T, 2 ** int(np.log2(left)), False))
+                                if x.pG >= 0.5 and left >= 2 else None)
+        nodes = self.mode[x.vid]
+        if nodes:
+            ok = np.isin(x.nodes, np.asarray(sorted(nodes)))
+            if ok.any():
+                return np.where(ok, e, -np.inf)
+        return e
+
+
+@reg("switch_post1", anytime=False)
+def _switch_post1(ctx, K):
+    return {"kw": {"plan": "wave", "order": SwitchPost(ctx, K, 1)}}
+
+
+@reg("switch_post2", anytime=False)
+def _switch_post2(ctx, K):
+    return {"kw": {"plan": "wave", "order": SwitchPost(ctx, K, 2)}}
+
+
+class Look2:
+    """Two-step lookahead on the M best candidates by HALT's score: value(n) = score(n) + sum_o P(o | answers) x the
+    best HALT score of the next question under the exact posterior with (n, o) added (one exact inference per
+    candidate and answer bin). Next-step candidates: the current ones without n and the nodes nested with n."""
+
+    def __init__(self, ctx, M=4):
+        self.ctx, self.M = ctx, M
+
+    def __call__(self, x):
+        r = self.ctx.r
+        e = halt_score(x, r)
+        if len(e) <= 1:
+            return e
+        top = np.argsort(-e, kind="stable")[:self.M]
+        T, tr, off = x.T, x.vt.tr, x.off
+        nn = len(tr["a"])
+        s, g = x.S[x.b, :T], x.G[x.b]
+        A3v = x.A3[off:off + nn]
+        phi = None if x.PHI is None else x.PHI[off:off + nn]
+        table = x.asker.table[x.cand[top]]
+        O = table.shape[2]
+        Po = np.einsum("ns,nso->no", x.w[top], x.asker.po_s[x.cand[top]])
+        B = len(top) * O
+        k = np.arange(B)
+        ii, oo = k // O, k % O
+        A3 = A3v.repeat(B, 1)
+        A3[torch.as_tensor(k * nn + x.nodes[top][ii])] = torch.as_tensor(table[ii, :, oo], dtype=torch.float64)
+        pG2, m2, p2 = ctree.marginals(_forest(T, B), s[None].expand(B, T).contiguous(), g.expand(B).contiguous(), A3,
+                                      x.chain, None if phi is None else phi.repeat(B))
+        pG2, m2, p2 = pG2.numpy(), m2.numpy().reshape(B, nn), p2.numpy()
+        qa, qb = tr["a"][x.nodes], tr["b"][x.nodes]
+        fut = np.zeros(len(top))
+        for i, c in enumerate(top):
+            keep = ~(((qa[c] <= qa) & (qb <= qb[c])) | ((qa <= qa[c]) & (qb[c] <= qb)))
+            if not keep.any():
+                continue
+            cand2, nodes2 = x.cand[keep], x.nodes[keep]
+            for o in range(O):
+                j = i * O + o
+                e2 = cpolicy._frame_eig_chain(x.asker.po_s[cand2], tr, nodes2, p2[j, :T], float(pG2[j]),
+                                              m2[j][nodes2], r)
+                fut[i] += Po[i, o] * float(e2.max())
+        out = np.full(len(e), -np.inf)
+        out[top] = e[top] + fut
+        return out
+
+
+@reg("look2")
+def _look2(ctx, K):
+    return {"kw": {"plan": "wave", "order": Look2(ctx, 4)}, "max_calls": 8}
+
+
+# ---------------------------------------------------------------- inference-side discount (m1: kish weights)
+def _kish(x):
+    def _cover(a, b, T):
+        c = np.zeros(T + 1)
+        np.add.at(c, a, 1.0)
+        np.add.at(c, b, -1.0)
+        return np.cumsum(c)[:T]
+
+    def w(a, b, wave, T):                        # m1/stage_a.py make_weight("kish:x"): 1 / (1 + (m - 1) x), m = mean
+        cs = np.concatenate([[0.0], np.cumsum(_cover(a, b, T))])     # number of asked nodes covering the node's seconds
+        return 1.0 / (1.0 + ((cs[b] - cs[a]) / np.maximum(b - a, 1) - 1.0) * x)
+    return w
+
+
+@reg("halt_kish")
+def _halt_kish(ctx, K):
+    return {"kw": dict(HALT, ll_weight=_kish(0.5), ll_weight_scope="all")}
+
+
+@reg("oneshot_kish")
+def _oneshot_kish(ctx, K):
+    return {"kw": {"plan": "wave", "order": RC.OneShot(ctx.r), "ll_weight": _kish(0.5), "ll_weight_scope": "all"}}
+
+
+# ---------------------------------------------------------------- calls reallocated across videos (same mean budget)
+CAP = 32
+
+
+def _traj(ctx, name, split):
+    """Cached trajectory of an anytime policy to CAP calls on the test split or on the validation split (the
+    validation split only to fix the label-free stopping threshold)."""
+    key = (name, split)
+    if key not in ctx.cache:
+        if split == "val" and ctx.val is None:
+            vcp = C.Corpus(ctx.cp.corpus, "val")
+            ctx.val = (vcp, vcp.load(ctx.trial, "cpu"))
+        cp, loaded = (ctx.cp, ctx.loaded) if split == "test" else ctx.val
+        ctx.cache[key] = C.run_policy(cp, loaded, cp.vids, CAP, "cpu", **REG[name][2](ctx, CAP)["kw"])
+    return ctx.cache[key]
+
+
+def _stop(ctx, K, name):
+    """Stop a video when the best remaining question's score falls below tau; tau = the smallest threshold whose mean
+    number of calls over the VALIDATION videos is <= K (qtl.policy.calibrate; no labels). Per-video calls then vary
+    between 0 and min(2K, CAP); the test mean is reported, not forced to K."""
+    from qtl import policy as qpolicy
+    cap = min(2 * K, CAP)
+    val = _traj(ctx, name, "val")
+    tau, vmean = qpolicy.calibrate([r["eig"][:cap] for r in val.values()], K)
+    test = _traj(ctx, name, "test")
+    runs = {}
+    for v, r in test.items():
+        k = min(qpolicy.stop_calls(r["eig"][:cap], tau), len(r["asked"]))
+        runs[v] = {"scores": r["scores"][:k + 1], "asked": r["asked"][:k], "p_G": r["p_G"][:k + 1]}
+    return {"runs": runs, "eval_B": cap, "info": {"tau": tau, "val_mean_calls": vmean, "cap": cap}}
+
+
+@reg("halt_stop", anytime=False)
+def _halt_stop(ctx, K):
+    return _stop(ctx, K, "halt")
+
+
+@reg("oneshot_stop", anytime=False)
+def _oneshot_stop(ctx, K):
+    return _stop(ctx, K, "oneshot")
+
+
+# ---------------------------------------------------------------- label-aware partition (diagnosis, labels)
+@reg("oracle_part", anytime=False, labels=True)
+def _oracle_part(ctx, K):
+    """Where-to-look oracle that does not read answers: in hateful videos the K pairwise disjoint queryable nodes
+    with the largest total of L_n |2 f_n - 1| (f_n = hateful share of the node's seconds; exact dynamic programme
+    cpolicy._plan_disjoint), i.e. the windows that cover as much of the video as possible with label-pure windows
+    (window borders on the label borders); then the real answers and the exact posterior. Non-hateful videos: HALT.
+    The reference for any policy that adapts the resolution of a partition to the video."""
+    cp = ctx.cp
+    first = {}
+    for v in cp.vids:
+        first[v] = []
+        if v not in cp.hate:
+            continue
+        tr = qtree.tree(cp.store.T[v])
+        q = np.where(tr["queryable"])[0]
+        if len(q) == 0:
+            continue
+        cy = np.concatenate([[0.0], np.cumsum(_gt(ctx, v))])
+        L = (tr["b"][q] - tr["a"][q]).astype(np.float64)
+        f = (cy[tr["b"][q]] - cy[tr["a"][q]]) / L
+        sel = cpolicy._plan_disjoint(tr, q, np.arange(len(q)), L * np.abs(2.0 * f - 1.0), K)
+        first[v] = [int(n) for n in q[sel]]
+    return {"kw": dict(HALT), "per_video": {"first": first}}
