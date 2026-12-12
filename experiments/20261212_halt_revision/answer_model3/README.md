@@ -109,9 +109,9 @@ Every attempt, in order. "vs HALT" = adaptive under the variant minus `ck.ad`, O
 | 1 | `ord1L` | three states + length slope per state, no shared component | -2.8 / -0.5 / +1.6 | -0.7 / -0.8 / +0.0 | -1.4 / +0.2 / -1.4 | no gain; AP below HALT |
 | 2 | `ord9L` | + per-video offset (main model) | -4.9 / -2.6 / +0.3 | -3.1 / -2.7 / +2.9 | -2.0 / -1.6 / -1.5 | AP, ROC fall; AP falls further with K |
 | 3 | `ord9U` | label-free stage 2 | -6.9 / -5.0 / -1.7 | -6.2 / -6.6 / -1.8 | -8.4 / -5.7 / -2.1 | worse than L; rows not recovered (section 2) |
-| 4 | `ord9Lw` | (a, b, c) re-estimated label-free under the model | 2 trials (seed 234 O, V): AP 56.2 and 62.9 at K = 8 (HALT 71.0 and 66.1 on the same trials) | 2 trials: AP -7.9 and -5.4 | not finished | estimate degenerate: (a, b) = (.19, .73), (.09, .85), (250, -93), (1.04, 1.94) on four checkpoints; stopped |
-| 5 | `ord9Lv`, `ckv` | (a, b) from validation video labels | `ord9Lv` -7.2 / -4.5 / +0.6; `ckv` -2.8 / -0.8 / +0.8 | `ord9Lv` -3.6 / -4.6 / +1.8; `ckv` -0.1 / -0.3 / -0.5 | running when written | calibrating the video logit does not help either model |
-| 6 | `ordf9L` (`ordf9Lv`) | non-hateful videos get their own elevated runs | -4.5 / -2.7 / -1.3 | -3.2 / -2.6 / +1.1 | running when written | fits the negatives better (below), replay not better |
+| 4 | `ord9Lw` | (a, b, c) re-estimated label-free under the model | 2 trials (seed 234 O, V): AP 56.2 and 62.9 at K = 8 (HALT 71.0 and 66.1 on the same trials) | 2 trials: AP -7.9 and -5.4 | stopped before it ran | estimate degenerate: (a, b) = (.19, .73), (.09, .85), (250, -93), (1.04, 1.94) on four checkpoints; stopped |
+| 5 | `ord9Lv`, `ckv` | (a, b) from validation video labels | `ord9Lv` -7.2 / -4.5 / +0.6; `ckv` -2.8 / -0.8 / +0.8 | `ord9Lv` -3.6 / -4.6 / +1.8; `ckv` -0.1 / -0.3 / -0.5 | `ord9Lv` -2.7 / -1.6 / -2.1; `ckv` -1.0 / -0.1 / -0.8 | calibrating the video logit does not help either model |
+| 6 | `ordf9L` (`ordf9Lv`) | non-hateful videos get their own elevated runs | -4.5 / -2.7 / -1.3 | -3.2 / -2.6 / +1.1 | -8.3 / -6.0 / -0.3 | fits the negatives better (below), replay not better |
 | 7 | `ord9Ls`, `tilt9L` | own scale sigma_2; free 8-level table per state | -4.2 / -2.2 / -0.1; -2.5 / -0.8 / +0.7 | -2.5 / -2.8 / +2.6; -3.0 / -3.2 / +2.1 | not run | same pattern |
 | 8 | `ord9L.*.k`, `ck.*.k` | `kish:0.5` discount | `ord9L` -3.5 / -1.3 / +1.0; `ck` -0.1 / -0.2 / +0.7 | -3.2 / -2.8 / +2.6; -0.2 / -0.3 / -0.1 | `ord9L` -2.7 / -1.7 / -1.7; `ck` -1.6 / -1.0 / -0.5 | removes the fall with K, not the gap to HALT |
 
