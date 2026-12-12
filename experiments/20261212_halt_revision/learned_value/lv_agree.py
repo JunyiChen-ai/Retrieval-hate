@@ -51,6 +51,14 @@ def stats_of(z, steps, extra):
                     a[0] += spearmanr(e, g)[0]
                     a[1] += 1
                 a[2:] += (g[int(np.argmax(e))], g.mean(), g.max(), 1)
+        for sname in extra:                       # the scorer's prediction against its own label-free target
+            tgt = np.asarray(scores[V.parse_variant(sname[3:])[1]][idx], dtype=np.float64)
+            e = np.asarray(scores[sname][idx], dtype=np.float64)
+            a = acc.setdefault((hate, sname, "target"), np.zeros(6))
+            if np.ptp(e) > 0 and np.ptp(tgt) > 0:
+                a[0] += spearmanr(e, tgt)[0]
+                a[1] += 1
+            a[2:] += (tgt[int(np.argmax(e))], tgt.mean(), tgt.max(), 1)
     return acc
 
 
@@ -87,6 +95,7 @@ def main():
                                               "mean": float(v[:, 2].mean()), "best": float(v[:, 3].mean()),
                                               "sets": float(v[:, 4].mean()), "checkpoints": len(v)}
             res[f"{corpus}|{beh}"] = out
+            extra_lines = []
             snames = [s for s in ("halt",) + V.TARGETS + tuple(V.COMPOSITE) + tuple(f"lv:{v}" for v in a.variants)
                       if f"1|{s}|dll" in out]
             lines += [f"\n**{NAMES[corpus]}, {a.split}, trajectory {beh}, first {a.steps} calls, {len(per)} "
@@ -98,10 +107,17 @@ def main():
                       "| score | hateful: rho dll | rho dauc | chosen dll | chosen dauc | non-hateful: rho dll | "
                       "chosen dll |", "|---|---|---|---|---|---|---|"]
             for s in snames:
+                if f"1|{s}|target" in out:
+                    extra_lines.append(f"| {s} | {out[f'1|{s}|target']['spearman']:+.2f} | "
+                                       f"{out[f'0|{s}|target']['spearman']:+.2f} |")
                 h, hd, nh = out[f"1|{s}|dll"], out.get(f"1|{s}|dauc"), out.get(f"0|{s}|dll")
                 lines.append(f"| {s} | {h['spearman']:+.2f} | " + ("- | " if hd is None else f"{hd['spearman']:+.2f} | ")
                              + f"{h['chosen']:+.2f} | " + ("- | " if hd is None else f"{100 * hd['chosen']:+.1f} | ")
                              + ("- | - |" if nh is None else f"{nh['spearman']:+.2f} | {nh['chosen']:+.2f} |"))
+            if extra_lines:
+                lines += ["\nSpearman of the scorer's prediction with its own label-free target (computed with the "
+                          "cached answer) within a candidate set:\n", "| scorer | hateful | non-hateful |",
+                          "|---|---|---|"] + extra_lines
     name = a.out or f"agree_{a.split}"
     (V.OUT / f"{name}.json").write_text(json.dumps(res, indent=1) + "\n")
     (V.OUT / f"{name}.md").write_text("\n".join(lines) + "\n")
