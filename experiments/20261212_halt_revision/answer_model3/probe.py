@@ -64,7 +64,7 @@ def realised(x, cp, chain, logw):
                 A[:, i, node] = torch.as_tensor(x.tabs[:, x.qpos[int(node)], :, int(np.asarray(o)[0])])
         inf = MP.Inference([T] * Bc, s[None].expand(Bc, T).contiguous(), g.expand(Bc).contiguous(),
                            None if phi is None else phi.repeat(Bc), chain, K, logw)
-        _, p, _, _, _ = inf(A.reshape(K, Bc * nn, 3))
+        p = inf(A.reshape(K, Bc * nn, 3))[1]
         post[st:st + Bc] = p
     return post
 
@@ -103,6 +103,7 @@ def main():
         for spec in todo:
             mw = fits.build(cp, spec, loaded)
             model = mw[0]
+            assert model.neg_chain is None, "probe.py: three-state models only"
             rec = []
 
             def hook(x):
