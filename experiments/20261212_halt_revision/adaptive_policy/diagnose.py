@@ -247,21 +247,22 @@ def one_seed(cp, seed, trial):
     rec = np.asarray([r[1:] for r in ctx.rec], dtype=np.float64)
     col = {c: i for i, c in enumerate(P.REC_COLS)}
     rec = rec[rec[:, col["step"]] < K]
-    share = rec[:, col["halt_out"]] / np.maximum(rec[:, col["halt_in"]] + rec[:, col["halt_out"]], 1e-300)
+    den = rec[:, col["halt_in"]] + rec[:, col["halt_out"]]
+    share = np.where(den > 1e-9, rec[:, col["halt_out"]] / np.where(den > 1e-9, den, 1.0), np.nan)
     rel = rec[:, col["L"]] / rec[:, col["T"]]
     E = {"by_step": [], "by_pG": []}
     for j in range(K):
         s = rec[:, col["step"]] == j
-        E["by_step"].append({"step": j, "n": int(s.sum()), "outside_share": float(share[s].mean()),
+        E["by_step"].append({"step": j, "n": int(s.sum()), "outside_share": float(np.nanmean(share[s])),
                              "rel_len": float(rel[s].mean()), "pG": float(rec[s][:, col["pG"]].mean()),
                              "I_G": float(rec[s][:, col["I_G"]].mean()), "I_z": float(rec[s][:, col["I_z"]].mean())})
     for lo, hi in ((0, .2), (.2, .5), (.5, .8), (.8, 1.01)):
         s = (rec[:, col["pG"]] >= lo) & (rec[:, col["pG"]] < hi)
         if s.any():
-            E["by_pG"].append({"pG": [lo, hi], "n": int(s.sum()), "outside_share": float(share[s].mean()),
+            E["by_pG"].append({"pG": [lo, hi], "n": int(s.sum()), "outside_share": float(np.nanmean(share[s])),
                                "rel_len": float(rel[s].mean()), "I_G": float(rec[s][:, col["I_G"]].mean()),
                                "I_z": float(rec[s][:, col["I_z"]].mean())})
-    E["outside_share_all"] = float(share.mean())
+    E["outside_share_all"] = float(np.nanmean(share))
     res["E"] = E
     return res
 
