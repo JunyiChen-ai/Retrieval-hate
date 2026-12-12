@@ -100,7 +100,9 @@ def rows(kind, P, u, z):
 
 
 class AM3:
-    """Fitted model. P: dict of numpy arrays (tau / theta, alpha, beta (3,), sigma (2,))."""
+    """Fitted model. P: dict of numpy arrays (tau / theta, alpha, beta (3,), sigma (3,); kind "ordf" also alpha_e,
+    beta_e, chain0). Grids: the labelled and stage-1 fits integrate the class on FIT_C = 41 points (kind "ordf"
+    stage 1: FIT_CF = 15), the label-free fit (fit_free) and inference on the model's C points."""
 
     def __init__(self, kind, P, C, len_mu, len_sd, info=None):
         self.kind, self.C = kind, int(C)

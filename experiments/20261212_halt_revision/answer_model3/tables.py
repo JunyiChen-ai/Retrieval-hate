@@ -50,7 +50,8 @@ def screen(a):
         for st in a.sets:
             names = [C.trial_name(ts[st][s]) for s in C.SEEDS]
             variants = a.variants or sorted({f.name.split("__")[1][:-5].replace("@full", "")
-                                             for n in names for f in (C.OUT / corpus).glob(f"{n}__*.json")})
+                                             for n in names for f in (C.OUT / corpus).glob(f"{n}__*.json")
+                                             if not f.name.endswith(".probe.json")})
             data = {v: [load(corpus, n, v) for n in names] for v in variants}
             lines += [f"\n### {corpus}, {st} trials, {a.split} ({', '.join(names)})\n",
                       "| variant | " + " | ".join(f"K={k}" for k in KS) + " | calls K=8 |", "|---|" + "---|" * (len(KS) + 1)]

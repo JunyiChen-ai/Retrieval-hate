@@ -71,6 +71,7 @@ def main():
     ap.add_argument("--seed", type=int, default=234)
     ap.add_argument("--tag", default="fit")
     a = ap.parse_args()
+    assert not any(x.startswith("ordf") for x in a.specs + a.free), "fit_report.py: three-state kinds only"
     torch.set_num_threads(1)
     od = C.OUT / "fit"
     od.mkdir(parents=True, exist_ok=True)
