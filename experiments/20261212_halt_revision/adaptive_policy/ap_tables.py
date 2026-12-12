@@ -141,10 +141,10 @@ def bootstrap(S, corpus, pa, sa, pb, sb, K, n, rng):
     return point, np.quantile(D, .025, axis=0), np.quantile(D, .975, axis=0), (D > 0).mean(0)
 
 
-def final(cand, n_boot, out, protocols, extra, boot_ks=(8,)):
+def final(cand, n_boot, out, protocols, extra, boot_ks=(8,), corpora=C.CORPORA):
     lines, js = [], {}
     rows = [cand, "uniform", "oneshot", "halt"] + list(extra)
-    for corpus in C.CORPORA:
+    for corpus in corpora:
         ts = A.trial_sets(corpus)
         S = Scores(corpus) if n_boot else None
         for prot in protocols:
@@ -206,12 +206,13 @@ def main():
     ap.add_argument("--protocols", nargs="+", default=["own", "V", "O"])
     ap.add_argument("--boot", type=int, default=0)
     ap.add_argument("--boot-ks", nargs="+", type=int, default=[8])
+    ap.add_argument("--corpora", nargs="+", default=list(C.CORPORA))
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
     if a.mode == "screen":
         screen(a.policies, a.out or "tables_screen")
     else:
-        final(a.cand, a.boot, a.out or f"tables_final_{a.cand}", a.protocols, a.extra, tuple(a.boot_ks))
+        final(a.cand, a.boot, a.out or f"tables_final_{a.cand}", a.protocols, a.extra, tuple(a.boot_ks), a.corpora)
 
 
 if __name__ == "__main__":
