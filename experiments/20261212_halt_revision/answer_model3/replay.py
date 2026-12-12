@@ -62,6 +62,12 @@ def run_variant(cp, loaded, model, pol, kish, split, max_b):
             m, arr = C.evaluate(cp, split, runs, B)
             m["calib"] = C.calib(cp, split, runs, B)
             mets[C.bkey(B)], arrs[C.bkey(B)] = m, arr
+        asked = np.full((len(vids), 32, 2), -1, dtype=np.int16)          # the first 32 asked intervals per video
+        for i, v in enumerate(vids):
+            tr = C.qtree.tree(cp.store.T[v])
+            for j, n in enumerate(runs[v]["asked"][:32]):
+                asked[i, j] = (tr["a"][n], tr["b"][n])
+        arrs["asked"] = asked
     else:
         for K in UN_K:
             if K > max_b:
@@ -155,6 +161,8 @@ def main():
                 mets, arrs = run_variant(cp, loaded, model, pol, kish, sp, max_b)
                 res["splits"][sp] = mets
                 if sp == "test":
+                    if "asked" in arrs:
+                        arrays["asked"] = arrs.pop("asked")
                     for k, (sc, calls, pg) in arrs.items():
                         arrays[f"s{k}"], arrays[f"c{k}"], arrays[f"pg{k}"] = sc, calls, pg
             res["seconds"] = time.time() - t0
