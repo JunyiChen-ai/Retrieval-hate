@@ -232,6 +232,9 @@ def one_seed(cp, seed, trial):
     with torch.no_grad():
         lp = am.level_logp(torch.as_tensor([4.0, 8.0, 16.0, 32.0, 64.0, 128.0])).double().numpy()[:, 0]   # len, S, lev
     pp = np.exp(lp)
+    res["D2"]["answer_model_n_state"] = int(pp.shape[1])
+    if pp.shape[1] == 2:                         # two-state table: a hate-free node answers as in a non-hateful video
+        pp = pp[:, [0, 0, 1]]
     res["D2"]["answer_model"] = {
         "lengths": [4, 8, 16, 32, 64, 128],
         "tv_s0_s2": [float(0.5 * np.abs(x[0] - x[2]).sum()) for x in pp],
