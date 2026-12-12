@@ -16,7 +16,7 @@ labels or unasked answers; the stopping threshold uses validation scores only; `
 ALL trial sets equal the controls' and m1's rules; the bootstrap pairs videos across seeds and policies and its W-AUC
 equals the evaluator's macro.
 
-Notes (caveats, recorded in README section 6):
+Notes (caveats, recorded in README section 5):
 1. `diagnose.py` must run DeHate's three seeds in one process (`JOBS="... dehate:234,2025,3407"`), otherwise
    `ap_tables_diag.py` silently drops DeHate. Done that way in every diagnosis run.
 2. Uniform asks fewer than K windows on short videos (as in the controls); the margins against Uniform are not

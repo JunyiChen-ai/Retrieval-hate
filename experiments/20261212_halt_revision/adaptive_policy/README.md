@@ -27,7 +27,7 @@ Test labels are used to measure and, in the rows marked "labels", by diagnostic 
   - `TAG=oracle setsid nohup bash $L replay.py --sets O --policies oracle_state oracle_state_wave oracle_state_emp oracle_part halt_probe oracle_ll oracle_auc oracle_ll_wave > $R/launch_oracle.out 2>&1 &`
   - `TAG=screen setsid nohup bash $L replay.py --sets O V --policies <names> > $R/launch_screen.out 2>&1 &`
   - `TAG=all60 setsid nohup bash $L replay.py --sets ALL --policies halt oneshot uniform switch_post2 halt_stop oneshot_stop > $R/launch_all60.out 2>&1 &`
-  - tables: `python .../ap_tables_diag.py`, `python .../ap_tables.py screen`, `python .../ap_tables.py final --cand <policy> --boot 1000`.
+  - tables: `python .../ap_tables_diag.py`, `python .../ap_tables.py screen`, `python .../ap_tables.py final --cand halt --extra switch_post2 halt_stop oneshot_stop --boot 1000 --corpora <corpus> --out tables_final_halt_<corpus>` (one process per corpus; 300 resamples on DeHate).
 - Outputs: `runs/20261212_halt_revision/adaptive_policy/<corpus>/seed<s>_trial<k>__<policy>.json` (evaluator metrics at
   K = 4, 8, 16, mean calls), `.npz` (stored scores; on uoa-lab1 only), `diag/<corpus>.json`, `tables_diag.md`,
   `tables_screen.md`, `tables_final_<policy>.md` / `.json`, logs and pid files `log_*.log`, `run_*.pid`, `launch_*.pid`.
@@ -159,8 +159,8 @@ Uniform 7.14 / 8.00 / 6.56.
 | `switch_prior` | equal windows if prior P(G) >= .5, else HALT | 71.6 / 89.2 / 81.8 | 67.9 / 66.8 / 60.0 | 28.6 / 78.4 / 69.4 |
 | `switch_post1/2/3` | HALT for 1 / 2 / 3 calls; then, if P(G given answers) >= .5, the equal windows the remaining calls can cover, else HALT | 72.1 / 89.6 / 80.1, 72.6 / 89.8 / 81.2, 72.2 / 89.7 / 80.4 | 69.4 / 68.2 / 60.2, 69.2 / 68.4 / 59.4, 69.5 / 68.7 / 59.9 | 29.5 / 78.6 / 68.8, 29.8 / 78.6 / 68.4, not run |
 | `halt_kish`, `oneshot_kish` | inference side: m1's `kish:0.5` discount | 72.6 / 89.6 / 80.4, 71.3 / 88.5 / 80.6 | 70.7 / 69.7 / 60.8, 69.2 / 68.7 / 60.6 | 28.9 / 77.6 / 68.7, 28.6 / 77.4 / 68.3 |
-| `halt_stop` (per-video calls vary) | stop when the asked question's score < tau; tau from validation videos (no labels) so that their mean is K; calls 7.62 / 7.35 / see table | 72.9 / 89.5 / 78.7 | 69.9 / 68.0 / 61.2 | 30.8 / 79.3 / 69.9 |
-| `oneshot_stop` (per-video calls vary) | the same rule on One-shot's initial scores; calls 8.53 / 6.82 / see table | 72.2 / 88.2 / 79.9 | 70.1 / 68.1 / 61.6 | 28.8 / 78.7 / 69.4 |
+| `halt_stop` (per-video calls vary) | stop when the asked question's score < tau; tau from validation videos (no labels) so that their mean is K; calls 7.62 / 7.35 / 7.96 | 72.9 / 89.5 / 78.7 | 69.9 / 68.0 / 61.2 | 30.8 / 79.3 / 69.9 |
+| `oneshot_stop` (per-video calls vary) | the same rule on One-shot's initial scores; calls 8.53 / 6.82 / 7.92 | 72.2 / 88.2 / 79.9 | 70.1 / 68.1 / 61.6 | 28.8 / 78.7 / 69.4 |
 
 DeHate V-trial rows of round 1 are incomplete (the run was stopped to keep within 8 CPU threads); `u_pow*`,
 `spread_wave`, `switch_post3`, `look2` were not run on DeHate after they failed on the other two corpora.
@@ -184,13 +184,117 @@ Findings of the screen:
 
 ## 4. Final comparison under the three protocols
 
-See section 5 of this file (tables pasted from `tables_final_*.md`).
+All 60 trials (20 per seed) were replayed for HALT, One-shot, Uniform, `switch_post2`, `halt_stop`, `oneshot_stop`.
+No candidate survived the screen as better than HALT on every corpus, so the "adaptive" row of the comparison is HALT
+itself (`cpolicy.run_batch(order="frame_eig_chain", plan="wave")`); `switch_post2` and `halt_stop` are the two
+candidates carried along. Protocols: (i) per seed, each policy's own best trial of 20 by test (AP + ROC) / 2 at K = 8;
+(ii) validation-selected trials; (iii) the fixed O trials. AP / ROC / W-AUC x100, 3-seed means, mean calls in
+brackets. Per-seed values, K = 4 and 16 differences and all rows: `tables_final_halt_<corpus>.md` (bootstrap: 1000
+resamples of test videos, 300 on DeHate, at K = 8 only), `tables_final_noboot.md`.
 
-FINAL_TABLES_PLACEHOLDER
+| corpus | protocol | policy | K = 4 | K = 8 | K = 16 |
+|---|---|---|---|---|---|
+| HateMM | (i) | HALT | 69.8 / 87.8 / 79.7 (3.94) | 72.7 / 89.8 / 79.7 (7.63) | 72.8 / 89.7 / 79.2 (14.11) |
+| HateMM | (i) | Uniform | 71.3 / 89.3 / 82.2 (3.86) | 72.3 / 89.8 / 82.7 (7.14) | 71.8 / 89.5 / 80.3 (12.52) |
+| HateMM | (i) | One-shot | 71.5 / 88.5 / 79.7 (3.94) | 72.4 / 88.9 / 79.8 (7.63) | 72.7 / 89.1 / 80.0 (14.11) |
+| HateMM | (i) | `switch_post2` | 71.0 / 88.4 / 79.4 (3.94) | 72.9 / 89.7 / 81.2 (7.63) | 72.4 / 89.6 / 81.5 (14.11) |
+| HateMM | (i) | `halt_stop` | 71.9 / 88.8 / 78.7 (4.05) | 72.9 / 89.6 / 78.5 (7.71) | 71.7 / 89.2 / 79.6 (15.40) |
+| HateMM | (ii) | HALT | 63.8 / 85.7 / 71.5 | 64.6 / 86.3 / 70.7 | 65.9 / 86.8 / 72.2 |
+| HateMM | (ii) | Uniform | 63.2 / 85.0 / 73.7 | 64.4 / 85.6 / 74.5 | 66.2 / 85.9 / 74.1 |
+| HateMM | (ii) | One-shot | 64.8 / 85.7 / 72.0 | 66.2 / 86.7 / 71.6 | 66.6 / 86.9 / 73.0 |
+| HateMM | (ii) | `switch_post2` | 64.0 / 85.7 / 71.7 | 64.7 / 86.5 / 72.4 | 65.2 / 86.7 / 72.4 |
+| HateMM | (ii) | `halt_stop` | 63.8 / 84.8 / 70.0 (3.93) | 65.0 / 85.6 / 71.5 (7.48) | 67.1 / 86.7 / 72.7 (16.08) |
+| HateMM | (iii) | HALT | 69.8 / 87.8 / 79.7 | 72.7 / 89.8 / 79.7 | 72.8 / 89.7 / 79.2 |
+| HateMM | (iii) | Uniform | 70.8 / 89.1 / 81.9 | 71.7 / 89.6 / 82.4 | 71.4 / 89.4 / 80.0 |
+| HateMM | (iii) | One-shot | 69.9 / 87.7 / 80.0 | 71.4 / 88.6 / 80.1 | 72.6 / 89.1 / 80.4 |
+| HateMM | (iii) | `switch_post2` | 70.6 / 88.4 / 79.5 | 72.6 / 89.8 / 81.2 | 72.0 / 89.6 / 80.8 |
+| HateMM | (iii) | `halt_stop` | 72.3 / 88.9 / 79.2 (4.05) | 72.9 / 89.5 / 78.7 (7.62) | 71.7 / 89.3 / 79.3 (15.38) |
+| HateClipSeg | (i) | HALT | 69.0 / 68.6 / 59.9 (4.00) | 70.9 / 70.0 / 60.9 (8.00) | 72.0 / 71.7 / 63.6 (16.00) |
+| HateClipSeg | (i) | Uniform | 66.8 / 66.2 / 58.8 | 68.0 / 66.6 / 60.7 | 70.2 / 68.2 / 63.6 |
+| HateClipSeg | (i) | One-shot | 68.3 / 68.0 / 62.2 | 69.9 / 69.1 / 61.5 | 71.6 / 70.1 / 61.4 |
+| HateClipSeg | (i) | `switch_post2` | 69.1 / 69.2 / 58.9 | 69.6 / 69.4 / 59.0 | 69.7 / 68.8 / 61.8 |
+| HateClipSeg | (i) | `halt_stop` | 69.7 / 68.0 / 62.2 (3.86) | 71.9 / 69.6 / 63.8 (8.03) | 72.5 / 70.4 / 63.2 (16.07) |
+| HateClipSeg | (ii) | HALT | 68.6 / 67.7 / 60.9 | 70.1 / 67.8 / 62.1 | 71.6 / 69.3 / 62.7 |
+| HateClipSeg | (ii) | Uniform | 65.5 / 64.8 / 60.6 | 67.4 / 65.4 / 61.7 | 70.6 / 67.6 / 64.0 |
+| HateClipSeg | (ii) | One-shot | 67.2 / 66.3 / 62.2 | 68.7 / 66.9 / 60.9 | 69.9 / 68.1 / 61.4 |
+| HateClipSeg | (ii) | `switch_post2` | 67.8 / 67.0 / 60.8 | 68.7 / 66.6 / 60.8 | 70.7 / 68.4 / 62.9 |
+| HateClipSeg | (ii) | `halt_stop` | 67.1 / 64.8 / 62.3 (3.76) | 69.2 / 66.1 / 62.3 (7.58) | 70.8 / 67.5 / 61.9 (15.35) |
+| HateClipSeg | (iii) | HALT | 69.0 / 68.6 / 59.9 | 70.9 / 70.0 / 60.9 | 72.0 / 71.7 / 63.6 |
+| HateClipSeg | (iii) | Uniform | 67.0 / 66.5 / 58.6 | 67.3 / 66.1 / 60.2 | 69.5 / 67.8 / 63.4 |
+| HateClipSeg | (iii) | One-shot | 68.3 / 68.4 / 60.6 | 69.4 / 69.0 / 60.7 | 71.4 / 70.1 / 60.9 |
+| HateClipSeg | (iii) | `switch_post2` | 68.4 / 67.9 / 60.1 | 69.2 / 68.4 / 59.4 | 69.3 / 68.2 / 61.3 |
+| HateClipSeg | (iii) | `halt_stop` | 69.6 / 68.2 / 61.4 (3.35) | 69.9 / 68.0 / 61.2 (7.35) | 70.6 / 69.0 / 62.5 (15.95) |
+| DeHate | (i) | HALT | 29.7 / 77.1 / 67.3 (3.88) | 30.5 / 78.6 / 69.2 (7.26) | 29.2 / 79.5 / 71.1 (13.00) |
+| DeHate | (i) | Uniform | 28.5 / 78.7 / 70.1 (3.71) | 28.3 / 79.2 / 71.9 (6.56) | 28.6 / 79.0 / 72.9 (10.66) |
+| DeHate | (i) | One-shot | 29.5 / 77.3 / 68.1 | 29.6 / 78.6 / 69.5 | 28.9 / 79.4 / 71.0 |
+| DeHate | (i) | `switch_post2` | 29.7 / 77.1 / 67.1 | 29.8 / 78.6 / 68.4 | 29.1 / 79.5 / 71.2 |
+| DeHate | (i) | `halt_stop` | 31.0 / 78.5 / 68.3 (4.08) | 30.8 / 79.3 / 69.9 (7.96) | 28.6 / 79.5 / 71.5 (15.63) |
+| DeHate | (ii) | HALT | 25.4 / 77.7 / 67.2 | 26.5 / 79.0 / 68.9 | 25.5 / 79.6 / 70.9 |
+| DeHate | (ii) | Uniform | 26.2 / 78.3 / 68.2 | 26.3 / 79.0 / 70.0 | 27.0 / 78.9 / 71.1 |
+| DeHate | (ii) | One-shot | 25.4 / 77.8 / 67.1 | 25.5 / 78.9 / 68.8 | 25.6 / 79.7 / 70.6 |
+| DeHate | (ii) | `switch_post2` | 25.7 / 77.8 / 67.0 | 26.5 / 79.0 / 68.8 | 26.3 / 79.7 / 70.9 |
+| DeHate | (ii) | `halt_stop` | 27.0 / 79.0 / 67.8 (4.04) | 26.1 / 79.6 / 69.7 (8.00) | 25.4 / 79.4 / 71.1 (15.66) |
+| DeHate | (iii) | HALT | 29.7 / 77.1 / 67.3 | 30.5 / 78.6 / 69.2 | 29.2 / 79.5 / 71.1 |
+| DeHate | (iii) | Uniform | 28.1 / 77.4 / 68.5 | 28.3 / 78.4 / 70.3 | 28.8 / 78.4 / 71.3 |
+| DeHate | (iii) | One-shot | 29.6 / 77.1 / 67.4 | 29.7 / 78.5 / 68.7 | 28.9 / 79.4 / 70.8 |
+| DeHate | (iii) | `switch_post2` | 29.7 / 77.1 / 67.1 | 29.8 / 78.6 / 68.4 | 29.1 / 79.5 / 71.2 |
+| DeHate | (iii) | `halt_stop` | 31.0 / 78.5 / 68.3 (4.08) | 30.8 / 79.3 / 69.9 (7.96) | 28.6 / 79.5 / 71.5 (15.63) |
 
-## 6. Conclusion, what blocks the target, caveats
+Calls not given equal the row above with the same policy family: HALT, One-shot and `switch_post2` use 3.94 / 7.63 /
+14.11 (HateMM), 4 / 8 / 16 (HateClipSeg), 3.88 / 7.26 / 13.00 (DeHate); Uniform 3.86 / 7.14 / 12.52, 4 / 8 / 16,
+3.71 / 6.56 / 10.66.
 
-- Target check and the best policy: see the end of section 5.
+HALT minus baseline at K = 8, 3-seed mean [95% paired bootstrap interval] (seeds with a positive difference):
+
+| corpus | protocol | against | AP | ROC | W-AUC |
+|---|---|---|---|---|---|
+| HateMM | (i) | Uniform | +0.5 [-3.2, +4.0] (2/3) | -0.0 [-1.4, +1.4] (1/3) | -3.0 [-5.8, -0.4] (0/3) |
+| HateMM | (i) | One-shot | +0.3 [-1.4, +2.2] (1/3) | +0.9 [-0.0, +2.0] (3/3) | -0.1 [-1.8, +1.8] (1/3) |
+| HateMM | (ii) | Uniform | +0.2 [-1.9, +2.0] (2/3) | +0.7 [-0.4, +2.0] (2/3) | -3.8 [-6.5, -1.4] (0/3) |
+| HateMM | (ii) | One-shot | -1.7 [-3.0, -0.5] (0/3) | -0.4 [-1.0, +0.1] (0/3) | -0.9 [-2.2, +0.4] (0/3) |
+| HateMM | (iii) | Uniform | +1.0 [-2.7, +4.4] (3/3) | +0.2 [-1.2, +1.7] (2/3) | -2.7 [-5.6, -0.2] (0/3) |
+| HateMM | (iii) | One-shot | +1.3 [-0.8, +4.2] (2/3) | +1.2 [-0.2, +3.2] (3/3) | -0.4 [-2.2, +1.8] (1/3) |
+| HateClipSeg | (i) | Uniform | +2.9 [+0.4, +5.6] (3/3) | +3.4 [+0.3, +6.5] (3/3) | +0.2 [-3.8, +4.1] (1/3) |
+| HateClipSeg | (i) | One-shot | +0.9 [-0.9, +3.1] (3/3) | +0.8 [-0.8, +2.5] (2/3) | -0.6 [-2.9, +1.4] (0/3) |
+| HateClipSeg | (ii) | Uniform | +2.8 [-0.5, +6.1] (3/3) | +2.4 [-1.1, +6.2] (3/3) | +0.4 [-3.2, +4.1] (2/3) |
+| HateClipSeg | (ii) | One-shot | +1.4 [-0.8, +3.6] (3/3) | +0.9 [-1.7, +3.1] (3/3) | +1.1 [-1.0, +3.2] (2/3) |
+| HateClipSeg | (iii) | Uniform | +3.6 [+1.3, +6.1] (3/3) | +3.9 [+0.8, +7.1] (3/3) | +0.7 [-3.2, +4.7] (3/3) |
+| HateClipSeg | (iii) | One-shot | +1.5 [+0.3, +3.1] (3/3) | +1.0 [-0.2, +2.3] (2/3) | +0.2 [-2.1, +2.2] (1/3) |
+| DeHate | (i) | Uniform | +2.2 [-0.9, +5.4] (3/3) | -0.5 [-1.8, +0.8] (1/3) | -2.7 [-4.3, -0.9] (0/3) |
+| DeHate | (i) | One-shot | +1.0 [-0.5, +2.5] (3/3) | +0.0 [-0.4, +0.4] (2/3) | -0.2 [-1.1, +0.8] (2/3) |
+| DeHate | (ii) | Uniform | +0.2 [-1.3, +1.8] (2/3) | +0.0 [-1.1, +1.2] (2/3) | -1.1 [-2.8, +0.5] (0/3) |
+| DeHate | (ii) | One-shot | +1.0 [-0.0, +2.3] (3/3) | +0.1 [-0.1, +0.5] (1/3) | +0.1 [-0.7, +1.2] (2/3) |
+| DeHate | (iii) | Uniform | +2.3 [+0.2, +4.4] (3/3) | +0.3 [-0.6, +1.4] (3/3) | -1.0 [-2.3, +0.2] (0/3) |
+| DeHate | (iii) | One-shot | +0.9 [-0.2, +2.0] (3/3) | +0.2 [-0.1, +0.5] (3/3) | +0.5 [-0.3, +1.4] (3/3) |
+
+Target check (>= 1.0 over both baselines on a metric at K = 8, with 3 seeds agreeing or the interval excluding 0):
+
+| corpus | protocol (i) | protocol (ii) | protocol (iii) |
+|---|---|---|---|
+| HateMM | none of AP, ROC, W-AUC | none (HALT below One-shot on all three, AP interval excludes 0) | none (AP +1.0 vs Uniform 3/3 but +1.3 vs One-shot only 2/3; ROC +0.2 vs Uniform; W-AUC -2.7) |
+| HateClipSeg | none (AP +2.9, ROC +3.4 vs Uniform, but +0.9 / +0.8 vs One-shot; W-AUC -0.6 vs One-shot) | AP only (+2.8 / +1.4, 3/3 seeds against both); ROC +0.9 vs One-shot; W-AUC +0.4 / +1.1 with 2/3 seeds | AP only (+3.6 / +1.5, 3/3 against both); ROC +1.0 vs One-shot with 2/3 seeds and interval including 0; W-AUC +0.7 / +0.2 |
+| DeHate | AP only (+2.2 / +1.0, 3/3 against both; the +1.0 is at the threshold); ROC -0.5, W-AUC -2.7 vs Uniform | none (AP +0.2 vs Uniform) | none (AP +0.9 vs One-shot; W-AUC -1.0 vs Uniform) |
+
+The target is met on one metric (AP) on HateClipSeg under (ii) and (iii) and on DeHate under (i), and on no corpus
+for all three metrics. Against Uniform, HALT's W-AUC is lower on HateMM under every protocol with intervals that
+exclude 0 (-3.0, -3.8, -2.7) and on DeHate (-2.7, -1.1, -1.0; interval excludes 0 under (i)). At K = 4 HALT is below
+Uniform on all three metrics on HateMM under (i) and (iii). When every policy gets its own best trial (protocol (i)),
+HALT's AP / ROC lead over the baselines on HateMM shrinks to +0.5 / 0.0 (Uniform) and +0.3 / +0.9 (One-shot).
+
+The two candidates do not change the verdict: `switch_post2` raises HateMM W-AUC by 1.5-1.8 over HALT with AP / ROC
+within 0.2, still 1.2-2.1 below Uniform, and lowers all three metrics on HateClipSeg under (i) and (iii)
+(-1.3 / -0.6 / -1.9 and -1.7 / -1.6 / -1.5); `halt_stop` is +1.0 / -0.4 / +2.9 vs HALT on HateClipSeg under (i) but
+-1.0 / -2.0 / +0.3 under (iii) and -0.9 / -1.7 / +0.2 under (ii), i.e. its gain is a trial-selection effect.
+
+**Best policy.** No tested policy is better than the current one across corpora; the recommended definition stays
+HALT: at each call, for every unasked node n of the K-budget tree compute, from the current exact posterior,
+score(n) = N_eff(L_n) x mean over seconds t in n of I(o_n; s_t) + N_eff(T - L_n) x mean over seconds t outside n of
+I(o_n; s_t), with N_eff(L) = 1 + (L - 1) r and r the chain's switch rate; ask the highest-scoring node that is not
+nested with a node already asked in the current wave; update the posterior with the cached answer; repeat K times.
+
+## 5. Conclusion, what blocks the target, caveats
+
+- Target check and the best policy: end of section 4. The target is not met on any corpus for all three metrics.
 - What blocks it (numbers above): (a) in hateful videos HALT's score has rank correlation .01 / .02 / -.03 with the
   realised localisation gain of an answer, and a designer who knows every node's true state and plans with the model
   does not beat HALT (section 2 F); (b) answer-blind designs top out at ROC 89.9 (HateMM) and 78.8 (DeHate) at K = 8,
