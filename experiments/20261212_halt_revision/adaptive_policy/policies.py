@@ -581,3 +581,30 @@ def _oracle_part(ctx, K):
         sel = cpolicy._plan_disjoint(tr, q, np.arange(len(q)), L * np.abs(2.0 * f - 1.0), K)
         first[v] = [int(n) for n in q[sel]]
     return {"kw": dict(HALT), "per_video": {"first": first}}
+
+
+# ---------------------------------------------------------------- round 2
+def _reg_pow(gamma):
+    @reg(f"u_pow{int(round(100 * gamma))}")
+    def _f(ctx, K, gamma=gamma):
+        """HALT's per-second entropy reductions with the count L^gamma (gamma = 0: mean, 1: sum; HALT's chain count
+        1 + (L - 1) r lies between)."""
+        def order(x):
+            t = terms(x)
+            return t["in_sum"] / t["L"] * t["L"] ** gamma + t["out_sum"] / t["L_out"] * t["L_out"] ** gamma
+        return {"kw": {"plan": "wave", "order": order}}
+
+
+for _g in (0.5, 0.75):
+    _reg_pow(_g)
+
+
+@reg("spread_wave")
+def _spread_wave(ctx, K):
+    """Expected ranking gain (cpolicy order="spread": video pairs + P(G = 1) x within-video pairs) with the wave plan."""
+    return {"kw": {"order": "spread", "plan": "wave"}}
+
+
+@reg("switch_post3", anytime=False)
+def _switch_post3(ctx, K):
+    return {"kw": {"plan": "wave", "order": SwitchPost(ctx, K, 3)}}
