@@ -81,6 +81,16 @@ def weight_args(var):
     """s_<x>_<y>: kish:x weights on the video state, kish:y weights on the within-video posteriors."""
     if var.startswith("s_"):
         x, y = var[2:].split("_")
+        if y.endswith("x"):       # the whole-video node carries no within-video information: it keeps weight 1 and
+            r = float(y[:-1])     # is not counted in the coverage of the other nodes
+            def loc(a, b, w, T):
+                root = (a == 0) & (b >= T)
+                out = np.ones(len(a))
+                if (~root).any():
+                    aa, bb = a[~root], b[~root]
+                    out[~root] = 1.0 / (1.0 + (np.maximum(_mean_over(_cover(aa, bb, T), aa, bb), 1.0) - 1.0) * r)
+                return out
+            return {"ll_weight": make_weight(f"kish:{x}"), "ll_weight_scope": "video", "ll_weight_loc": loc}
         return {"ll_weight": make_weight(f"kish:{x}"), "ll_weight_scope": "video",
                 "ll_weight_loc": make_weight(f"kish:{y}") if float(y) > 0 else None}
     return {"ll_weight": make_weight(var), "ll_weight_scope": "video" if var.startswith("g_") else "all"}
@@ -105,6 +115,8 @@ def main():
     ap.add_argument("--corpus", choices=("hatemm", "hateclipseg", "dehate"), required=True)
     ap.add_argument("--variants", nargs="+", required=True)
     ap.add_argument("--splits", nargs="+", default=["test", "val"])
+    ap.add_argument("--all-trials", action="store_true", help="every trial of --seeds instead of the O / V trials")
+    ap.add_argument("--seeds", nargs="+", type=int, default=list(SEEDS))
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--out-root", default="runs/20261212_halt_revision/m1/stage_a")
@@ -121,7 +133,12 @@ def main():
     qdata.configure_source("soft_both", 8)
     answers, _ = qdata.load_answers(a.corpus, "soft_both")
     store = qdata.Store(a.corpus, vids_of["val"] + vids_of["test"], ["bert"])
-    for trial_s, tags in select_trials(a.corpus).items():
+    sel = select_trials(a.corpus)
+    if a.all_trials:
+        sel = {str(t): sel.get(str(t), []) for s_ in a.seeds for t in sorted(
+            (ROOT / "runs/20261110_prior_weight/search_first_level" / a.corpus / f"seed{s_}").glob("trial*"))
+            if t.is_dir()}
+    for trial_s, tags in sel.items():
         trial = ROOT / Path(trial_s).relative_to(Path(trial_s).parents[5]) if Path(trial_s).is_absolute() else ROOT / trial_s
         name = f"seed{trial.parent.name[4:]}_{trial.name}"
         todo = [v for v in a.variants if not (od / f"{name}__{v}.json").exists()]
