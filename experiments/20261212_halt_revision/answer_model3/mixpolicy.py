@@ -8,6 +8,9 @@ classes are combined with P(k, G | answers), as ctree.marginals_mix (all classes
 batch of videos is repeated K times). Zero-inflated chain only (asserted): log W1_k = g + log V1_k(answers) -
 log V1(no answers), log W0_k = sum of the state-0 rows.
 
+Kind "ordf" (am3): a non-hateful video has its own chain of elevated seconds; log W0_k sums it out on the tree, and
+the state-0 answer probabilities of the score are the video's predictive mixture of the rows 0 and e.
+
 Question score (order "frame_eig_chain"): the HALT score with the class in the expectation. For a candidate node n and
 an answer o, with post[k, G] = P(k, G | answers), r^k_t = P(y_t = 1 | G = 1, k, answers), m^k_n = P(z_n = 1 | G = 1, k,
 answers), P1^k(o) = (1 - m^k_n) P(o | 1, k) + m^k_n P(o | 2, k):
@@ -36,7 +39,8 @@ H = cpolicy._bin_entropy
 class Inference:
     """Batched exact posterior for B videos and K classes."""
 
-    def __init__(self, Ts, S, G, PHI, chain, K, logw):
+    def __init__(self, Ts, S, G, PHI, chain, K, logw, neg_chain=None):
+        self.neg_chain = neg_chain
         assert getattr(chain, "zero_inflated", False), "mixpolicy implements the zero-inflated chain"
         self.B, self.K, self.Tm = len(Ts), int(K), int(S.shape[1])
         self.fo = ctree.Forest(Ts, self.Tm)
@@ -50,21 +54,32 @@ class Inference:
             self.v1_prior, _, _ = ctree._up(self.foK, self.S, torch.zeros(K * self.N, 3, dtype=torch.float64),
                                             self.chain_d, None, self.PHI)
 
-    def __call__(self, A3K):
-        """A3K (K, N, 3) -> pG (B,), p (B, Tm), post (K, B, 2), mk (K, N), R (K, B, Tm) = P(y_t | G = 1, k, o)."""
+    def __call__(self, A3K, A0K=None):
+        """A3K (K, N, 3) -> pG (B,), p (B, Tm), post (K, B, 2), mk (K, N), R (K, B, Tm) = P(y_t | G = 1, k, o), m0.
+        With a chain for the non-hateful videos (am3 kind "ordf"): A0K (K, N, 3) = rows (0, 0, e) of the answered
+        nodes; log W0_k = log sum over the elevated runs; m0 (K, N) = P(node has an elevated second | G = 0, k, o)."""
         K, B, N = self.K, self.B, self.N
+        m0, lw0 = None, None
+        if self.neg_chain is not None:
+            with torch.enable_grad():
+                e0 = torch.zeros(K * N, dtype=torch.float64, requires_grad=True)
+                v1n, w0n, lp0n = ctree._up(self.foK, torch.zeros_like(self.S), A0K.reshape(K * N, 3), self.neg_chain,
+                                           e0)
+                tot = torch.logaddexp(v1n, w0n + lp0n)
+                m0 = torch.autograd.grad(tot.sum(), e0)[0].view(K, N).numpy()
+            lw0 = tot.detach()
         with torch.enable_grad():
             s = self.S.clone().requires_grad_(True)
             eta = torch.zeros(K * N, dtype=torch.float64, requires_grad=True)
             v1, _, lp0 = ctree._up(self.foK, s, A3K.reshape(K * N, 3), self.chain_d, eta, self.PHI)
             gs, ge = torch.autograd.grad(v1.sum(), (s, eta))
         w1 = (self.G + v1.detach() - self.v1_prior).view(K, B) + self.logw
-        w0 = lp0.detach().view(K, B) + self.logw
+        w0 = (lp0.detach() if lw0 is None else lw0).view(K, B) + self.logw
         Z = torch.logsumexp(torch.cat([w1, w0]), dim=0)
         P1, P0 = torch.exp(w1 - Z), torch.exp(w0 - Z)
         R = gs.view(K, B, self.Tm)
         return (P1.sum(0).numpy(), (P1[:, :, None] * R).sum(0).numpy(), torch.stack([P0, P1], -1).numpy(),
-                ge.view(K, N).numpy(), R.numpy())
+                ge.view(K, N).numpy(), R.numpy(), m0)
 
 
 def frame_eig_mix(po, tr, nodes, R, post, mk, switch_rate):
@@ -130,13 +145,23 @@ def run_batch(store, vids, am, chain, answers, max_calls, priors, prior_weight=N
         w_a, w_b, w_c = (float(x) for x in prior_weight)
         G = w_a * G + w_b
         S, PHI = S * w_c, None if PHI is None else PHI * w_c
-    inf = Inference(Ts, S, G, PHI, chain, K, am.logw)
+    neg = getattr(am, "neg_chain", None)
+    inf = Inference(Ts, S, G, PHI, chain, K, am.logw, neg)
     offs = inf.fo.offs
     vts = [cpolicy._vt(T) for T in Ts]
     tabs = [am.tables(vt.length[vt.q_ids]) for vt in vts]                # per video (K, nq, 3, O) log
     pos = [np.exp(t) for t in tabs]
     qpos = [{int(n): i for i, n in enumerate(vt.q_ids)} for vt in vts]
     A3K = torch.zeros(K, inf.N, 3, dtype=torch.float64)
+    A0K = None if neg is None else torch.zeros(K, inf.N, 3, dtype=torch.float64)
+
+    def eff(b, cand, off, m0):
+        """(K, n, 3, O) probabilities of the candidates with the state-0 row a non-hateful video predicts."""
+        po = pos[b][:, cand]
+        if neg is None:
+            return po
+        q = np.clip(m0[:, off + vts[b].q_ids[cand]], 0.0, 1.0)[:, :, None]
+        return np.stack([(1.0 - q) * po[:, :, 0] + q * po[:, :, 1], po[:, :, 2], po[:, :, 3]], axis=2)
     out = [{"scores": [], "p_G": [], "asked": [], "eig": [], "pk": []} for _ in vids]
     rem = [np.ones(len(vt.q_ids), dtype=bool) if allowed is None else
            np.isin(vt.q_ids, np.asarray(sorted(allowed[b]), dtype=np.int64)) for b, vt in enumerate(vts)]
@@ -146,7 +171,7 @@ def run_batch(store, vids, am, chain, answers, max_calls, priors, prior_weight=N
     n_asked = [0] * B
     cache = {}
     for step in range(max_calls + 1):
-        pG, p, post, mk, R = inf(A3K)
+        pG, p, post, mk, R, m0 = inf(A3K, A0K)
         for b, T in enumerate(Ts):
             if step <= len(vts[b].q_ids):
                 out[b]["scores"].append(p[b, :T].copy())
@@ -172,12 +197,13 @@ def run_batch(store, vids, am, chain, answers, max_calls, priors, prior_weight=N
             elif order == "oneshot":
                 if b not in cache:
                     assert step == 0
-                    cache[b] = score(pos[b], vt.tr, vt.q_ids, R[:, b, :Ts[b]], post[:, b, :],
-                                     mk[:, off + vt.q_ids], r_sw)
+                    cache[b] = score(eff(b, np.arange(len(vt.q_ids)), off, m0), vt.tr, vt.q_ids, R[:, b, :Ts[b]],
+                                     post[:, b, :], mk[:, off + vt.q_ids], r_sw)
                 e = cache[b][cand]
                 j = int(np.argmax(e))
             else:
-                e = score(pos[b][:, cand], vt.tr, nodes, R[:, b, :Ts[b]], post[:, b, :], mk[:, off + nodes], r_sw)
+                e = score(eff(b, cand, off, m0), vt.tr, nodes, R[:, b, :Ts[b]], post[:, b, :], mk[:, off + nodes],
+                          r_sw)
                 j = int(np.argmax(e))
             if hook is not None:
                 hook(types.SimpleNamespace(b=b, vid=vids[b], step=step, T=Ts[b], vt=vt, cand=cand, nodes=nodes, e=e,
@@ -195,16 +221,20 @@ def run_batch(store, vids, am, chain, answers, max_calls, priors, prior_weight=N
                 nest[b] |= ((a_ <= qa) & (qb <= b_)) | ((qa <= a_) & (b_ <= qb))
             o = answers[vids[b]].get((int(tr["a"][node]), int(tr["b"][node])))
             if o is not None:
-                ll = tabs[b][:, qpos[b][node], :, int(np.asarray(o)[0])]          # K, 3
+                ll = tabs[b][:, qpos[b][node], :, int(np.asarray(o)[0])]          # K, S
                 if ll_weight is not None:
                     raw_ll[b].append((node, int(tr["a"][node]), int(tr["b"][node]), wave_id[b], ll))
                     wts = np.asarray(ll_weight(np.array([r[1] for r in raw_ll[b]]), np.array([r[2] for r in raw_ll[b]]),
                                                np.array([r[3] for r in raw_ll[b]]), Ts[b]), dtype=np.float64)
-                    rows = np.stack([r[4] for r in raw_ll[b]], axis=1) * wts[None, :, None]   # K, n, 3
+                    rows = np.stack([r[4] for r in raw_ll[b]], axis=1) * wts[None, :, None]   # K, n, S
                     idx = torch.as_tensor(np.array([r[0] for r in raw_ll[b]]) + int(offs[b]))
-                    A3K[:, idx] = torch.as_tensor(rows)
+                    A3K[:, idx] = torch.as_tensor(rows[:, :, -3:])
+                    if neg is not None:
+                        A0K[:, idx] = torch.as_tensor(rows[:, :, [0, 0, 1]])
                 else:
-                    A3K[:, int(offs[b]) + node] = torch.as_tensor(ll)
+                    A3K[:, int(offs[b]) + node] = torch.as_tensor(ll[:, -3:])
+                    if neg is not None:
+                        A0K[:, int(offs[b]) + node] = torch.as_tensor(ll[:, [0, 0, 1]])
             out[b]["asked"].append(node)
             out[b]["eig"].append(e)
             n_asked[b] += 1

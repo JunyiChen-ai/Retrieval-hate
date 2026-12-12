@@ -5,7 +5,9 @@ Model spec  <kind><C><mode>[t]:  kind ord | tilt;  C = number of classes (1 = no
 s = own class scale sigma_2 for the nodes with hate (after t);
 mode L = stage 2 from validation per-second labels, U = label-free stage 2 (marginal likelihood of the validation
 answers under the checkpoint's prior; per checkpoint);  t = state-1 length slope tied to the state-0 slope;
-trailing w = prior weights (a, b, c) re-estimated label-free under the model (fits.build).
+trailing w = prior weights (a, b, c) re-estimated label-free under the model (fits.build);
+trailing v = (a, b) by logistic regression of the validation video labels on the video logit, c as saved.
+kind ordf = ord + elevated runs in the non-hateful videos (am3.py).
 "ck" = the checkpoint's own two-state table (current HALT)."""
 from __future__ import annotations
 
@@ -19,10 +21,21 @@ import am3
 import common as C
 
 _S1, _LAB = {}, {}
+NEG_CAP = 450            # kind "ordf": stage 1 on the first 450 non-hateful training videos (one tree pass per class)
+
+
+def video_calibration(cp, pri):
+    """(a, b) of P(G = 1 | x) = sigmoid(a g + b): logistic regression of the validation VIDEO labels on the prior
+    network's video logit g (two parameters; no answers, no per-second labels)."""
+    g = torch.tensor([float(pri[v][1]) for v in cp.vids["val"]], dtype=torch.float64)
+    y = torch.tensor([float(cp.labels[v] == 1) for v in cp.vids["val"]], dtype=torch.float64)
+    ab = torch.tensor([1.0, 0.0], dtype=torch.float64, requires_grad=True)
+    am3._lbfgs([ab], lambda: torch.nn.functional.binary_cross_entropy_with_logits(ab[0] * g + ab[1], y), max_iter=200)
+    return float(ab[0]), float(ab[1])
 
 
 def parse(spec):
-    m = re.fullmatch(r"(ord|tilt)(\d+)([LU])(t?)(s?)", spec)
+    m = re.fullmatch(r"(ordf|ord|tilt)(\d+)([LU])(t?)(s?)", spec)
     assert m, spec
     return m.group(1), int(m.group(2)), m.group(3), bool(m.group(4)), bool(m.group(5))
 
@@ -54,7 +67,8 @@ def split_rows(cp, split, hateful=None):
 def stage1(cp, kind, Cn):
     key = (cp.corpus, kind, Cn)
     if key not in _S1:
-        _S1[key] = am3.fit_stage1(kind, Cn, neg_train(cp))
+        tr = neg_train(cp)
+        _S1[key] = am3.fit_stage1(kind, Cn, tr[:NEG_CAP] if kind == "ordf" else tr)
     return _S1[key]
 
 
@@ -82,6 +96,10 @@ def build(cp, spec, loaded):
     """-> (answer model, prior weights (a, b, c)). Suffix w: the prior weights are re-estimated label-free under the
     model (together with the stage-2 rows in mode U); without it the checkpoint's saved weights are used.
     "ck" = the checkpoint's table and weights (current HALT)."""
+    if spec.endswith("v"):                       # (a, b) from the validation video labels; c as saved
+        m, w = build(cp, spec[:-1], loaded)
+        a_, b_ = video_calibration(cp, loaded[5])
+        return m, (a_, b_, float(w[2]))
     if spec == "ck":
         return am3.Single(loaded[2], loaded[0]["categories"]), loaded[4]
     if spec == "ckw":                            # checkpoint table, (a, b, c) re-estimated jointly (prior_weight.fit)
