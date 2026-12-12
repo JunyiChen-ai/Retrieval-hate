@@ -12,8 +12,8 @@ of the soft P(Yes) the checkpoints read):
 
 u_n = standardised log node length (the checkpoints' standardisation). The class is a video-level offset b = sigma_G
 z_k on the latent answer scale: b ~ N(0, sigma_0^2) in a non-hateful video and N(0, sigma_1^2) in a hateful one; the
-normal is integrated with the C-point Gauss-Hermite rule (z_k, w_k), so the classes are the quadrature nodes and C is a
-numerical accuracy setting. C = 1 (z = 0) is the model without the shared component: answers independent given the
+normal is integrated on a grid of C equally spaced points z_k in [-3, 3] with normalised normal weights w_k, so the
+classes are the grid points and C is a numerical accuracy setting (fits: 41 points; inference: C points). C = 1 (z = 0) is the model without the shared component: answers independent given the
 node states, three rows.
 
 Estimation (fit_*; no gradient reaches the prior network anywhere):
@@ -38,12 +38,18 @@ L = 8
 CL = np.arange(L, dtype=np.float64) / (L - 1) - 0.5
 
 
+FIT_C = 41                                       # grid of the labelled / stage-1 fits (fine: a video's ~60 answers
+                                                 # make its likelihood in the offset much narrower than sigma)
+
+
 def gh(C):
-    """Gauss-Hermite nodes and log weights for a standard normal (C = 1: the point 0)."""
+    """Grid for the standard normal class variable: C equally spaced points on [-3, 3] with normalised normal weights
+    (C = 1: the point 0). The fits integrate with FIT_C points; a model used for inference carries C points."""
     if C == 1:
         return np.zeros(1), np.zeros(1)
-    z, w = np.polynomial.hermite_e.hermegauss(C)
-    return z, np.log(w / w.sum())
+    z = np.linspace(-3.0, 3.0, C)
+    lw = -0.5 * z * z
+    return z, lw - np.logaddexp.reduce(lw)
 
 
 def _tau(t0, d):
@@ -200,7 +206,7 @@ S2 = {"ord": [("alpha12", None), ("beta", [1, 2]), ("rsigma", [1])],
 def fit_stage1(kind, C, neg_videos, raw=None):
     """State-0 parameters and sigma_0 from the non-hateful training videos (all nodes in state 0)."""
     raw = _init_raw(kind) if raw is None else raw
-    z, logw = (torch.as_tensor(x) for x in gh(C))
+    z, logw = (torch.as_tensor(x) for x in gh(FIT_C if C > 1 else 1))
     o, u, s, vi, nv = _pack(neg_videos)
     names = [x for x in S1[kind] if not (C == 1 and x[0] == "rsigma")]
     leaves, build = _free(raw, names)
@@ -213,7 +219,7 @@ def fit_stage1(kind, C, neg_videos, raw=None):
 def fit_stage2_lab(kind, C, raw, pos_videos, tie_beta1=False):
     """State-1 and state-2 parameters and sigma_1 from hateful validation videos whose node states come from the
     per-second labels. tie_beta1: the state-1 length slope is the state-0 slope (no own length dependence)."""
-    z, logw = (torch.as_tensor(x) for x in gh(C))
+    z, logw = (torch.as_tensor(x) for x in gh(FIT_C if C > 1 else 1))
     o, u, s, vi, nv = _pack(pos_videos)
     assert int(s.min()) >= 1
     raw = {k: v.clone() for k, v in raw.items()}
