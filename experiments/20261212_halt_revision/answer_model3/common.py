@@ -51,7 +51,7 @@ def trial_sets(corpus):
             out[tag][s] = SRC / corpus / f"seed{s}" / best[0]
         out["ALL"][s] = sorted((p.parent for p in (SRC / corpus / f"seed{s}").glob("trial*/model.pth")),
                                key=lambda p: int(p.name[5:]))
-        assert len(out["ALL"][s]) == 20
+        # 20 per seed where all checkpoints are on the host (uoa-lab1); replay.py asserts it when ALL is used
     return out
 
 

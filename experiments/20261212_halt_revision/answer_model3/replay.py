@@ -118,6 +118,7 @@ def main():
     trials = []
     for s in a.seeds:
         for name in a.sets:
+            assert name != "ALL" or len(ts["ALL"][s]) == 20, (s, len(ts["ALL"][s]))
             for t in (ts[name][s] if name == "ALL" else [ts[name][s]]):
                 if (s, t) not in trials:
                     trials.append((s, t))
