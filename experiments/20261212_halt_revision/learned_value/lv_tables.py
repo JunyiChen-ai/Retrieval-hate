@@ -61,7 +61,7 @@ def policies_of(split, corpus):
 
 def screen(a):
     lines = []
-    for corpus in C.CORPORA:
+    for corpus in a.corpora:
         ts = A.trial_sets(corpus)
         pols = a.policies or policies_of(a.split, corpus)
         pols = [p for p in BASE + ("halt",) if p in pols] + [p for p in pols if p not in BASE + ("halt",)]
@@ -97,7 +97,7 @@ def screen(a):
 
 def select(a):
     stat, per = {}, {}
-    for corpus in C.CORPORA:
+    for corpus in a.corpora:
         ts = A.trial_sets(corpus)
         for p in policies_of("val", corpus):
             if p.startswith("orc_"):
@@ -106,13 +106,13 @@ def select(a):
             if any(v is None for v in vs):
                 continue
             per.setdefault(p, {})[corpus] = np.concatenate(vs).mean(0)
-    lines = ["| policy | " + " | ".join(f"{NAMES[c]} val AP / ROC / W" for c in C.CORPORA) + " | selection statistic |",
+    lines = ["| policy | " + " | ".join(f"{NAMES[c]} val AP / ROC / W" for c in a.corpora) + " | selection statistic |",
              "|---|---|---|---|---|"]
     for p, d in per.items():
-        if len(d) == len(C.CORPORA):
-            stat[p] = float(np.mean([d[c].mean() for c in C.CORPORA]))
+        if len(d) == len(a.corpora):
+            stat[p] = float(np.mean([d[c].mean() for c in a.corpora]))
     for p in sorted(stat, key=lambda k: -stat[k]):
-        lines.append(f"| {p} | " + " | ".join(fmt(per[p][c]) for c in C.CORPORA) + f" | {stat[p]:.2f} |")
+        lines.append(f"| {p} | " + " | ".join(fmt(per[p][c]) for c in a.corpora) + f" | {stat[p]:.2f} |")
     text = "\n".join(lines) + "\n"
     (V.OUT / "tables_select.md").write_text(text)
     (V.OUT / "tables_select.json").write_text(json.dumps(stat, indent=1) + "\n")
@@ -128,7 +128,7 @@ def accept(a):
                   f"difference)**\n", "| corpus | K | vs Uniform AP / ROC / W | vs One-shot AP / ROC / W | vs HALT AP / "
                   "ROC / W | criterion |", "|---|---|---|---|---|---|"]
         ok_all[prot] = True
-        for corpus in C.CORPORA:
+        for corpus in a.corpora:
             ts = A.trial_sets(corpus)
             for K in (4, 8, 16):
                 c = values("test", corpus, a.cand, ts[prot], K)[0]
@@ -154,7 +154,7 @@ def accept(a):
 def terciles(a):
     pols = ["halt", "uniform", "oneshot", a.cand]
     lines = []
-    for corpus in C.CORPORA:
+    for corpus in a.corpora:
         labels, ids, gt, _ = C.hc.load_fixed_cohort(corpus)
         vids = list(ids["test"])
         g = [np.asarray(gt["test"][v]) for v in vids]
@@ -202,6 +202,7 @@ def main():
     ap.add_argument("--cand", default=None)
     ap.add_argument("--K", type=int, default=8)
     ap.add_argument("--out", default=None)
+    ap.add_argument("--corpora", nargs="+", default=list(C.CORPORA))
     a = ap.parse_args()
     {"screen": screen, "select": select, "accept": accept, "terciles": terciles}[a.mode](a)
 

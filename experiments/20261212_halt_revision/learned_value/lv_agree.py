@@ -60,9 +60,10 @@ def main():
     ap.add_argument("--behaves", nargs="+", default=["rec_halt", "rec_random"])
     ap.add_argument("--variants", nargs="*", default=[])
     ap.add_argument("--out", default=None)
+    ap.add_argument("--corpora", nargs="+", default=list(C.CORPORA))
     a = ap.parse_args()
     res, lines = {}, []
-    for corpus in C.CORPORA:
+    for corpus in a.corpora:
         for beh in a.behaves:
             per = []
             for seed, trial in trials_of(corpus, a.sets, C.SEEDS):
