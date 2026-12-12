@@ -49,6 +49,7 @@ import torch.nn.functional as F
 from . import ctree
 from . import data as qdata
 from . import policy
+from . import qtree
 
 IDENTITY = (1.0, 0.0, 1.0)
 C_GRID = (0.0, 0.003, 0.01, 0.03, 0.1, 0.2, 0.3, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0)      # starting points of the search for c
@@ -65,8 +66,10 @@ def collect(model, store, vids, device):
     return out
 
 
-def _chunks(pri, store, vids, am, answers, device, chunk):
-    """Per chunk of videos (sorted by length): forest, S (B, Tmax), G (B,), PHI (N,) or None, A3 (N, 3) the
+def _chunks(pri, store, vids, am, answers, device, chunk, ll_weight=None):
+    """ll_weight (None = 1): f(a, b, None, T) -> weights of the video's answered nodes [a_i, b_i); every answered
+    node's log-likelihood row in A3 is multiplied by its weight (weighted composite likelihood,
+    experiments/20261212_halt_revision/m1). ll_root stays unweighted. Per chunk of videos (sorted by length): forest, S (B, Tmax), G (B,), PHI (N,) or None, A3 (N, 3) the
     log-likelihoods of all cached answers, the root rows ll_root (B, 3) and has_root (B,) bool. Double precision."""
     vids = sorted(vids, key=lambda v: store.T[v])
     out = []
@@ -94,7 +97,12 @@ def _chunks(pri, store, vids, am, answers, device, chunk):
             if len(nid):
                 with torch.no_grad():
                     ll = am.loglik(torch.as_tensor(ans), torch.as_tensor(lens)).double().cpu()
-                A3[torch.as_tensor(nid + int(fo.offs[b]))] = ll
+                if ll_weight is not None:
+                    tr = qtree.tree(Ts[b])
+                    wt = np.asarray(ll_weight(tr["a"][nid], tr["b"][nid], None, Ts[b]), dtype=np.float64)
+                    A3[torch.as_tensor(nid + int(fo.offs[b]))] = ll * torch.as_tensor(wt)[:, None]
+                else:
+                    A3[torch.as_tensor(nid + int(fo.offs[b]))] = ll
                 U[torch.as_tensor(nid + int(fo.offs[b]))] = torch.as_tensor((np.log(lens) - am.len_mu) / am.len_sd)
                 if nid[0] == 0:                  # node 0 is the root (observed() sorts by node id)
                     ll_root[b] = ll[0]
@@ -168,7 +176,7 @@ def _fit_c(c, nll_of_c, start):
     return c0
 
 
-def fit(pri, store, vids, am, chain, answers, device, mode="root_all", chunk=64, start="grid"):
+def fit(pri, store, vids, am, chain, answers, device, mode="root_all", chunk=64, start="grid", ll_weight=None):
     """Label-free prior weights from the cached answers of `vids` (module docstring). pri: collect(...).
     mode: "root_all", "root" (c = 1), "joint" (a, b, c from all answers at once), "loc" (c only, a = 1, b = 0),
     "trust" (c, leak rho, miss eta from all answers; a = 1, b = 0), "trust_len" (trust with the miss length slope k).
@@ -179,7 +187,7 @@ def fit(pri, store, vids, am, chain, answers, device, mode="root_all", chunk=64,
     assert mode in ("root_all", "root", "joint", "loc", "trust", "trust_len") and start in ("grid", "one")
     assert not mode.startswith("trust") or (getattr(am, "n_state", 3) == 2 and len(am.cats) == 1), \
         "the trust scalars extend the two-state table of one answer category"
-    chunks = _chunks(pri, store, vids, am, answers, device, chunk)
+    chunks = _chunks(pri, store, vids, am, answers, device, chunk, ll_weight)
     chain_d = ctree._DoubleChain(chain)
     a = torch.ones((), dtype=torch.float64, device=device, requires_grad=True)
     b = torch.zeros((), dtype=torch.float64, device=device, requires_grad=True)

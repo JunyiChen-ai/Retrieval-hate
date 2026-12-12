@@ -24,7 +24,7 @@ from sklearn.metrics import average_precision_score, roc_auc_score
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "src"))
-from qtl import cpolicy, data as qdata, policy                         # noqa: E402
+from qtl import cpolicy, data as qdata, policy, prior_weight as pweight  # noqa: E402
 from qtl.backbones import make_model                                  # noqa: E402
 from qtl.checkpoint import load_prior_weight, load_trial              # noqa: E402
 import hier_evidence_common as hc                                     # noqa: E402
@@ -77,8 +77,21 @@ def make_weight(name):
     raise ValueError(name)
 
 
+def split_refit(var):
+    """c_<rule>: the rule in the posterior and the prior weight c re-estimated under the same weighted likelihood of
+    the validation videos' cached answers (label-free); conly_<rule>: the re-estimated c with unweighted inference.
+    Returns (inference variant, rule of the re-estimation or None)."""
+    if var.startswith("c_"):
+        return var[2:], var[2:]
+    if var.startswith("conly_"):
+        return "base", var[6:]
+    return var, None
+
+
 def weight_args(var):
     """s_<x>_<y>: kish:x weights on the video state, kish:y weights on the within-video posteriors."""
+    if var == "base":
+        return {}
     if var.startswith("s_"):
         x, y = var[2:].split("_")
         if y.endswith("x"):       # the whole-video node carries no within-video information: it keeps weight 1 and
@@ -154,14 +167,21 @@ def main():
             t0 = time.time()
             res = {"trial": str(trial.relative_to(ROOT)), "tags": tags, "corpus": a.corpus, "variant": var,
                    "host": socket.gethostname(), "created": datetime.now().astimezone().isoformat(), "budgets": {}}
+            ivar, refit = split_refit(var)
+            w_var = w
+            if refit is not None:
+                pw = pweight.fit({v: pri[v] for v in vids_of["val"]}, store, vids_of["val"], am, chain, answers,
+                                 a.device, mode="loc", ll_weight=make_weight(refit))
+                res["prior_weight_saved"], res["prior_weight_refit"] = list(w), pw
+                w_var = pweight.as_tuple(pw)
             for sp in a.splits:
                 vids = vids_of[sp]
                 runs = {}
                 for i in range(0, len(vids), 64):
                     runs.update(cpolicy.run_batch(
                         model, store, vids[i:i + 64], am, chain, answers, cfg["categories"], max(BUDGETS), a.device,
-                        order="frame_eig_chain", plan="wave", prior_weight=w, priors=pri,
-                        **weight_args(var)))
+                        order="frame_eig_chain", plan="wave", prior_weight=w_var, priors=pri,
+                        **weight_args(ivar)))
                 y = np.asarray([labels[v] for v in vids])
                 for B in BUDGETS:
                     sc, calls, pg = {}, [], []
