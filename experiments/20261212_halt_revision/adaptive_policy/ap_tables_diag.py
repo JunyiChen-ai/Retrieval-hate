@@ -1,7 +1,7 @@
 """Markdown tables of the Phase 1 diagnosis: diag/<corpus>.json (diagnose.py), the probe records
 (<trial>__halt_probe.rec.npz, replay.py) and the oracle rows (replay.py, O trials).
 
-    python experiments/20261212_halt_revision/adaptive_policy/summarize_diag.py
+    python experiments/20261212_halt_revision/adaptive_policy/ap_tables_diag.py
 Output: runs/20261212_halt_revision/adaptive_policy/tables_diag.md (3-seed means on the O trials, test, K = 8)."""
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import numpy as np
 import ap_common as A
 from ap_common import C
 import policies as P
-from summarize import NAMES, fmt, load, values
+from ap_tables import NAMES, fmt, load, values
 
 POL = ("halt", "oneshot", "uniform")
 ORACLES = ("uniform", "oneshot", "halt", "oracle_state", "oracle_state_wave", "oracle_state_emp", "oracle_part",

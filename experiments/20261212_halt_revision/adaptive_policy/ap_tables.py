@@ -1,7 +1,7 @@
 """Tables of the adaptive-policy study from the per-(trial, policy) files of replay.py.
 
-    python experiments/20261212_halt_revision/adaptive_policy/summarize.py screen  [--policies ...] [--out name]
-    python experiments/20261212_halt_revision/adaptive_policy/summarize.py final --cand <policy> [--boot 2000]
+    python experiments/20261212_halt_revision/adaptive_policy/ap_tables.py screen  [--policies ...] [--out name]
+    python experiments/20261212_halt_revision/adaptive_policy/ap_tables.py final --cand <policy> [--boot 2000]
 
 screen: K = 4 / 8 / 16, O and V trials, 3-seed means x100 (AP / ROC / W-AUC), mean calls, and at K = 8 the margin of
         every policy over the better of Uniform and One-shot per metric with the number of seeds agreeing in sign.
