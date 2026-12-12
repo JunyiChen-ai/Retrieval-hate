@@ -52,7 +52,7 @@ def run_with_split(split):
         assert cmd[i + 1] == "test"
         cmd[i + 1] = split
         return subprocess.run(cmd, **kw)
-    return types.SimpleNamespace(run=run)
+    return types.SimpleNamespace(run=run, DEVNULL=subprocess.DEVNULL)
 
 
 def usage(d, ids):
