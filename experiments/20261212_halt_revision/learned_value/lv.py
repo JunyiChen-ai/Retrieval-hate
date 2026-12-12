@@ -26,6 +26,7 @@ KS = (4, 8, 16, 32)
 REC_CALLS = 16                                                        # calls of the recording and oracle runs
 TRAIN_MAX_VIDEOS = 1000                                               # training videos per corpus used for rows
 TARGETS = ("ref_kish", "ref_fine", "ref_rank", "held_all", "held_fine", "vid", "held_vid")
+COMPOSITE = {"vid_rank": ("vid", "ref_rank")}                         # sum of the parts, each standardised within the set
 REAL = ("dll", "dauc")                                                # realised gains (per-second labels; diagnosis)
 EPS = 1e-6
 
@@ -160,6 +161,16 @@ def targets(x, ref, post, pg, mm, label):
     out["vid"] = np.log(c1 / c0) if label == 1 else np.log((1.0 - c1) / (1.0 - c0))
     out["held_vid"] = out["held_fine"] + out["vid"]
     return out
+
+
+def zset(v):
+    """Standardised within one candidate set."""
+    v = np.asarray(v, dtype=np.float64)
+    return (v - v.mean()) / (v.std() + 1e-9)
+
+
+def composite(name, tg):
+    return sum(zset(tg[k]) for k in COMPOSITE[name])
 
 
 def real_gains(x, post, y):
@@ -321,7 +332,7 @@ class Probe:
         elif b == "random":
             e = self.rng.random(n)
         elif isinstance(b, str):
-            e = rl[b] if b in REAL else tg[b]
+            e = rl[b] if b in REAL else (composite(b, tg) if b in COMPOSITE else tg[b])
         else:
             e = b.predict(F)
         e = np.asarray(e, dtype=np.float64)
@@ -358,17 +369,20 @@ def parse_variant(v):
     """<model>.<target>.<norm>.r<round>[.<rows>]: model gb | ridge; norm raw | z; round 1 (HALT + random rows) or 2
     (+ rows of the round-1 scorer's own trajectories)."""
     model, target, norm, rnd = v.split(".")[:4]
-    assert model in ("gb", "ridge") and target in TARGETS and norm in ("raw", "z") and rnd in ("r1", "r2"), v
+    assert model in ("gb", "ridge") and target in TARGETS + tuple(COMPOSITE) and norm in ("raw", "z") and rnd in ("r1", "r2"), v
     return model, target, norm, int(rnd[1])
 
 
-def group_z(y, group):
-    """Target standardised within the candidate set of a step: (y - mean) / (sd + 0.05 x median sd over sets)."""
+def group_z(y, group, floor=0.05):
+    """Target standardised within the candidate set of a step: (y - mean) / (sd + floor x median sd over sets);
+    floor = None: the plain zset of every set (sd + 1e-9), as used for the composite targets."""
     _, inv = np.unique(group, return_inverse=True)
     cnt = np.bincount(inv).astype(np.float64)
     mu = np.bincount(inv, weights=y) / cnt
-    sd = np.sqrt(np.maximum(np.bincount(inv, weights=y * y) / cnt - mu * mu, 0.0))
-    return (y - mu[inv]) / (sd[inv] + 0.05 * float(np.median(sd)) + 1e-12)
+    sd = np.sqrt(np.maximum(np.bincount(inv, weights=(y - mu[inv]) ** 2) / cnt, 0.0))
+    if floor is None:
+        return (y - mu[inv]) / (sd[inv] + 1e-9)
+    return (y - mu[inv]) / (sd[inv] + floor * float(np.median(sd)) + 1e-12)
 
 
 def fit_scorer(model, F, y):

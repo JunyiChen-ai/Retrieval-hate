@@ -28,6 +28,8 @@ def stats_of(z, steps, extra):
     """{(hateful, score, real): [sum rho, n rho, sum chosen, sum mean, sum best, n]} over candidate sets."""
     meta, F, TG, RL = z["meta"], z["F"], z["TG"], z["RL"]
     scores = {t: TG[:, i] for i, t in enumerate(V.TARGETS)}
+    for c, parts in V.COMPOSITE.items():
+        scores[c] = sum(V.group_z(scores[k].astype(np.float64), meta[:, 0].astype(np.int64), None) for k in parts)
     scores["halt"] = F[:, V.FEATS.index("halt")]
     for name, sc in extra.items():
         scores[name] = sc.predict(F)
@@ -85,7 +87,7 @@ def main():
                                               "mean": float(v[:, 2].mean()), "best": float(v[:, 3].mean()),
                                               "sets": float(v[:, 4].mean()), "checkpoints": len(v)}
             res[f"{corpus}|{beh}"] = out
-            snames = [s for s in ("halt",) + V.TARGETS + tuple(f"lv:{v}" for v in a.variants)
+            snames = [s for s in ("halt",) + V.TARGETS + tuple(V.COMPOSITE) + tuple(f"lv:{v}" for v in a.variants)
                       if f"1|{s}|dll" in out]
             lines += [f"\n**{NAMES[corpus]}, {a.split}, trajectory {beh}, first {a.steps} calls, {len(per)} "
                       f"checkpoints.** Spearman with the realised gain within a candidate set; realised gain of the "

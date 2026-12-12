@@ -37,8 +37,11 @@ def load_rows(corpus, tname, variant):
         assert list(z["feats"]) == list(V.FEATS) and list(z["targets"]) == list(V.TARGETS)
         assert np.isnan(z["RL"]).all(), "training rows must not carry realised (label) gains"
         Fs.append(z["F"])
-        ys.append(z["TG"][:, V.TARGETS.index(target)].astype(np.float64))
-        gs.append(z["meta"][:, 0].astype(np.int64) + off)
+        g_ = z["meta"][:, 0].astype(np.int64)
+        col = lambda k: z["TG"][:, V.TARGETS.index(k)].astype(np.float64)
+        ys.append(sum(V.group_z(col(k), g_, None) for k in V.COMPOSITE[target]) if target in V.COMPOSITE
+                  else col(target))
+        gs.append(g_ + off)
         off = int(gs[-1].max()) + 1
     F, y, g = np.concatenate(Fs), np.concatenate(ys), np.concatenate(gs)
     return F, (V.group_z(y, g) if norm == "z" else y), g, names
