@@ -238,6 +238,8 @@ class HFBackend:
     """First-token top-k log-probabilities with Hugging Face transformers (prompt p1 / p3: one generated token).
     Weights in bfloat16, the output layer applied in float32 to the last position only; left padding."""
 
+    MAX_BATCH_TOKENS = 40000
+
     def __init__(self, model_id, proc, topk, batch):
         import torch
         from transformers import AutoModelForImageTextToText
@@ -263,20 +265,41 @@ class HFBackend:
                               frames_indices=list(it["rel"])) for it in items])
         return self.proc(**kw)
 
-    def generate(self, items):
+    def _forward(self, items, sel, outs):
+        """One forward pass for the calls `sel`; on a GPU out-of-memory error the batch is halved and retried."""
         torch = self.torch
-        order = sorted(range(len(items)), key=lambda i: len(items[i]["prompt"]))
-        outs = [None] * len(items)
-        for s in range(0, len(order), self.batch):
-            sel = order[s:s + self.batch]
+        try:
             enc = self.encode([items[i] for i in sel]).to("cuda", torch.bfloat16)
             assert bool(enc["attention_mask"][:, -1].all())
             with torch.inference_mode():
                 h = self.model.model(**enc, use_cache=False).last_hidden_state[:, -1].float()
                 lp = torch.log_softmax(torch.nn.functional.linear(h, self.W, self.bias), dim=-1)
                 val, idx = lp.topk(self.topk, dim=-1)
-            for i, v, ix in zip(sel, val.tolist(), idx.tolist()):
-                outs[i] = _Out({t: _Top(self.proc.tokenizer.decode([t]), x) for t, x in zip(ix, v)})
+        except torch.OutOfMemoryError:
+            if len(sel) == 1:
+                raise
+            enc = None
+            torch.cuda.empty_cache()
+            self._forward(items, sel[:len(sel) // 2], outs)
+            self._forward(items, sel[len(sel) // 2:], outs)
+            return
+        for i, v, ix in zip(sel, val.tolist(), idx.tolist()):
+            outs[i] = _Out({t: _Top(self.proc.tokenizer.decode([t]), x) for t, x in zip(ix, v)})
+
+    def generate(self, items):
+        """Calls sorted by prompt length; a batch holds at most `batch` calls and about MAX_BATCH_TOKENS tokens
+        (estimated from the longest prompt's characters), so that long transcripts go in small batches."""
+        order = sorted(range(len(items)), key=lambda i: len(items[i]["prompt"]))
+        outs = [None] * len(items)
+        s = 0
+        while s < len(order):
+            n = 1
+            while (s + n < len(order) and n < self.batch and
+                   (n + 1) * (len(items[order[s + n]]["prompt"]) // 3 + 300) <= self.MAX_BATCH_TOKENS):
+                n += 1
+            self._forward(items, order[s:s + n], outs)
+            s += n
+        assert all(o is not None for o in outs)
         return outs
 
 
