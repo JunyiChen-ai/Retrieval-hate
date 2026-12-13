@@ -54,7 +54,9 @@ def main():
     parser.add_argument("host", choices=["uoa-lab1", "uoa-lab3"])
     parser.add_argument("thread")
     parser.add_argument("jobs", nargs=2, type=int)
+    parser.add_argument("--host-b", choices=["uoa-lab1", "uoa-lab3"])
     args = parser.parse_args()
+    hosts = [args.host, args.host_b or args.host]
     root = Path("runs/20261212_halt_revision/m2") / args.tag
     out = root / "monitor" / ("dehate_" + "_".join(map(str, args.jobs)))
     out.mkdir(parents=True, exist_ok=True)
@@ -65,12 +67,12 @@ def main():
     while not sent.exists():
         now = datetime.datetime.now().astimezone().isoformat()
         try:
-            states = {j: probe(str(j), f"m2_{args.tag}_dehate_{suffix}", args.host,
-                               args.tag, out) for j, suffix in zip(args.jobs, "ab")}
+            states = {j: probe(str(j), f"m2_{args.tag}_dehate_{suffix}", host,
+                               args.tag, out) for j, suffix, host in zip(args.jobs, "ab", hosts)}
             print(now, states, flush=True)
             if all(done for state, done in states.values()):
                 result = "调度结束" if all(s == "COMPLETED/0:0" for s, _ in states.values()) else "异常结束"
-                msg = (f"M2 DeHate {args.tag} {args.host} {root} {now} {result} {states}。"
+                msg = (f"M2 DeHate {args.tag} {dict(zip(args.jobs, hosts))} {root} {now} {result} {states}。"
                        "回传并核验三 seed 的训练及 replay 输出，检查实际 trial 数和六档预算完整性，"
                        "按 K=8 验证 AP 选配置，更新 D.5 对照、STATUS 和清单并汇报。勿仅凭退出码认定完成。")
                 print(run(str(Path.home()/".local/bin/codex"), "queue", "--thread",

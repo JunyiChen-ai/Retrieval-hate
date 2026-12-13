@@ -48,9 +48,12 @@ def probe(job, name, host, node, root, out):
         return 'IN_QUEUE', False
     if main[5] == node:
         # Slurm cgroups include all descendants, even if their program names change.
-        info = run('ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', host,
-                   'hostname && cd /sys/fs/cgroup/system.slice/slurmstepd.scope && '
-                   f'if test -d job_{job}; then cat job_{job}/cgroup.events; else echo gone; fi')
+        check = ('hostname && cd /sys/fs/cgroup/system.slice/slurmstepd.scope && '
+                 f'if test -d job_{job}; then cat job_{job}/cgroup.events; else echo gone; fi')
+        if node == os.uname().nodename.split('.')[0]:
+            info = run('bash', '-c', check)
+        else:
+            info = run('ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', host, check)
         lines = info.splitlines()
         if lines[0] != node:
             raise ValueError(info)
@@ -59,9 +62,11 @@ def probe(job, name, host, node, root, out):
     return state + '/' + main[3], True
 
 
-def main(job, thread):
+def main(job, thread, target=None):
     name, path, todo = JOBS[job]
     host, node = ('uoa-lab3', 'sc474398') if path.startswith(E2) else ('uoa-lab1', 'sc474397')
+    if target == 'uoa-lab2':
+        host, node = target, 'sc474399'
     root = Path('runs/20261212_halt_revision') / path
     out = root / 'monitor' / job
     out.mkdir(parents=True, exist_ok=True)
